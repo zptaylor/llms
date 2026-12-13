@@ -1,0 +1,62 @@
+services:
+  vllm-inkling2-mini:
+    # The guide's "Primary one-card route": Inkling-2-Mini on ONE Arc Pro B70.
+    # Image v0.34.0.dev1133-inkling2-aoe1 = the guide-pinned stack (stock XPU
+    # base + 0.34 dev wheel set + vllm-inkling2-xpu @2e9d28b + PR #69186 fast
+    # path) PLUS the cookbook's AOT opt-in kernels, all default-off and
+    # enabled by the INK2_* env below (CUTLASS Xe2 MoE, ESIMD XMX decode attn,
+    # hybrid prefix SDPA, exact-tail ring prefix cache).
+    # Profile = the cookbook's verified long-context DSpark profile:
+    # DSPARK=1 INK2_CUTLASS_MOE=1 CTX=163840 MAX_BATCHED=1024 GPU_MEM_UTIL=0.95
+    # (measured: 80.4/72.7/63.6/64.0/55.3 tok/s @ 0/8K/32K/64K/104K effort=0.9,
+    #  99.2 @0K effort=0.2, prefill 3,920-2,891 tok/s 2K-64K, 160K @ 46.2
+    #  tok/s; 194,128-token KV pool; ring cache: exact resends 0.05-0.23 s).
+    # Context 262144 -> 163840: hermes worst case 120,832 + 24,576 = 145,408
+    # still fits with ~18K headroom (SIM-001 caps unchanged client-side).
+    # Rollback: git checkout this file + retag the old image
+    # (localhost/vllm-openai-xpu:v0.34.0.dev1133-inkling2) in `image:`, then
+    # podman compose down && up. No LiteLLM change needed in either
+    # direction (the alias maps to :8000, served-model-name unchanged).
+    image: localhost/vllm-openai-xpu:v0.34.0.dev1133-inkling2-aoe1
+    container_name: vllm-inkling2-mini
+    # no auto-restart: a failed engine stays DOWN so its log survives
+    # (scripts/test-support/test-vllm-no-autorestart.py).
+    restart: "no"
+    ports:
+      - "8000:8000"
+    devices:
+      - /dev/dri:/dev/dri
+    shm_size: "8g"
+    environment:
+      VLLM_TARGET_DEVICE: "xpu"
+      ZE_FLAT_DEVICE_HIERARCHY: "COMPOSITE"
+      ZE_ENABLE_PCI_ID_DEVICE_ORDER: "1"
+      ZE_AFFINITY_MASK: "0"
+      HF_HUB_OFFLINE: "1"
+      VLLM_WORKER_MULTIPROC_METHOD: "spawn"
+      # short base dir: the ZMQ worker socket path must stay under the
+      # 107-byte sun_path limit (the guide's launcher mktemp's one per run)
+      VLLM_RPC_BASE_PATH: "/tmp/ink2-8000"
+      # AOT opt-in kernels (all default 0 = exact stock plugin; verified
+      # cookbook combos: CUTLASS MoE + DSpark = PR #95, + ESIMD/hybrid SDPA =
+      # 2026-11-23 ladders, + ring prefix = 2026-11-24 evidence)
+      INK2_CUTLASS_MOE: "1"
+      INK2_ESIMD_DECODE_ATTN: "1"
+      INK2_HYBRID_PREFIX_SDPA: "1"
+      INK2_RING_PREFIX_CACHE: "1"
+      # ESIMD split defaults, fixed per window type for graph-capture safety
+      INK2_ESIMD_SWA_SPLITS: "16"
+      INK2_ESIMD_FULL_SPLITS: "128"
+    volumes:
+      # weights downloaded by download-model.sh, pinned HF revision; mounted
+      # read-only, never written through (Boot trap 3)
+      - ${HOME}/models/inkling2-mini:/model:ro
+      - /dev/dri/by-path:/dev/dri/by-path:ro
+      - vllm-inkling-8000-vllm-cache:/root/.cache/vllm
+    entrypoint:
+      - /bin/sh
+      - -c
+      - 'mkdir -p "$VLLM_RPC_BASE_PATH" && exec vllm serve /model --host 0.0.0.0 --port "8000" --served-model-name /model --dtype bfloat16 --max-model-len "163840" --max-num-batched-tokens "1024" --max-num-seqs "1" --block-size "64" --gpu-memory-utilization "0.95" -cc.mode=none -cc.cudagraph_mode=FULL_DECODE_ONLY --reasoning-parser inkling --enable-auto-tool-choice --tool-call-parser inkling --language-model-only --speculative-config ''{"method":"dspark","num_speculative_tokens":7}'' --enable-prefix-caching'
+
+volumes:
+  vllm-inkling-8000-vllm-cache:

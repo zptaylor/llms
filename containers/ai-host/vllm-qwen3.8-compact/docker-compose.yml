@@ -1,0 +1,80 @@
+# Second EXL3 27B on the OTHER Arc Pro B70 (card 2), port 8010.
+#
+# Purpose: the card-1 lane since 2026-11-12 — hermes compaction
+# (`auxiliary.compression`) plus hermes delegation children. A summariser on its
+# own card cannot queue behind the sessions it has to rescue and does not touch
+# the :8000 engine's concurrency slots or its KV pool — the livelock class this
+# repo already hit once (VLLM-027). Same checkpoint as :8000 (4.00 bpw mul1) and
+# the same 262,144 window, so the whole middle section always fits in one
+# summariser call (a smaller window silently loses context instead).
+#
+# Boot default: it is the only card-1 lane with `--enable-auto-tool-choice`, so
+# it can also host delegation children. The 4B fast lane (:8004) is the manual
+# swap-in; only one of the two is resident (reciprocal Conflicts=).
+# No auto-restart, like every other engine here.
+services:
+  vllm-qwen3.8-compact:
+    image: ghcr.io/0xsero/exl3xpu@sha256:21412bdd7535e9c653eeb3d099dce3bc79a83d440def2cd9556111c79c870fa8
+    container_name: vllm-qwen3.8-compact
+    restart: "no"
+    ports:
+      - "8010:8010"
+    devices:
+      # Both cards; the mask below picks which. Never cardN/renderDN here.
+      - /dev/dri:/dev/dri
+    shm_size: "8g"
+    environment:
+      ZE_FLAT_DEVICE_HIERARCHY: "COMPOSITE"
+      # Card 2. The :8000 engine runs ZE_AFFINITY_MASK=0 and lands on PCI
+      # 06:00.0 (renderD128); verify with /proc/<pid>/fdinfo drm-total-vram0
+      # after a start — this engine must allocate on the *other* render node.
+      ZE_AFFINITY_MASK: "1"
+      HF_HUB_OFFLINE: "1"
+    volumes:
+      - ${HOME}/models/qwen3.8-exl3:/model:ro
+      - /dev/dri/by-path:/dev/dri/by-path:ro
+      - vllm-compact-vllm-cache:/root/.cache/vllm
+      - vllm-compact-triton-cache:/root/.triton
+    command:
+      - models/qwen3.8-27b-exl3-4.00bpw
+      # --gpu is the engine's own device selector and it wins over the mask:
+      # with "0" it opened the card :8000 runs on ("Free memory on device xpu:0
+      # (2.45/31.89 GiB)" — 2026-11-08). "1" is the other Arc.
+      - --gpu
+      - "1"
+      - --port
+      - "8010"
+      - --model-path
+      - /model
+      - --set
+      # Same reserve reasoning as :8000: 0.965 left ~1.1 GiB outside the
+      # reservation and died in a large prefill (VLLM-001/2026-10-07).
+      - vllm.gpu_memory_utilization=0.94
+      - --set
+      - vllm.max_model_len=262144
+      - --set
+      - served_model_name=/model
+      - --set
+      - vllm.max_num_batched_tokens=4096
+      - --set
+      # TWO slots: compaction and up to two delegation children share this card,
+      # so the proxy allows three in flight and the engine queues the third. The
+      # pool (~301K like :8000) admits two 131K requests; children are capped at
+      # 32K by delegation.compression_threshold_tokens, so a child beside a 221K
+      # summary fits. Do not raise to the engine default (16): VLLM-007 showed
+      # two long contexts already pin KV.
+      - vllm.max_num_seqs=2
+      - --set
+      - vllm.speculative_config.num_speculative_tokens=1
+      - "--"
+      - --no-enable-log-requests
+      - --disable-uvicorn-access-log
+      - --enable-auto-tool-choice
+      - --tool-call-parser
+      - qwen3_coder
+      - --reasoning-parser
+      - qwen3
+
+volumes:
+  vllm-compact-vllm-cache:
+  vllm-compact-triton-cache:

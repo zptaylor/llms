@@ -1,0 +1,47 @@
+# B-Line Qwen4-35B-A3B W8A16 on card 1 - host :8095.
+#
+# Engine: Xenithium (nxtlvlyt/b-line, pinned 0e8b35d) built from Containerfile.
+# Served: qwen4-35b-a3b-w8 (INT8-row w8r1 weights, int8-v4 KV, 524,288 context,
+#         TP1, 1 slot, adaptive speculative depth, async verification, vision
+#         off, VRAM reserve 1.6 GiB). NOT the short-context-speed lane.
+#
+# Start (after the engine is built and the weights are on /data):
+#   podman-compose -f docker-compose.yml up -d
+# The unit (systemd-unit.nix) runs this and then execs register-with-litellm.sh
+# to upsert card1-llm. Do NOT add ports:/network_mode - host networking is the
+# intent; host :8095 binds via XEN_HOST.
+services:
+  qwen4-w8:
+    image: localhost/qwen4-w8:0e8b35d
+    container_name: qwen4-w8
+    restart: "no"
+    network_mode: host
+    userns_mode: keep-id
+    group_add: [keep-groups]
+    devices: ["/dev/dri:/dev/dri"]
+    security_opt: [label=disable]
+    shm_size: "1g"
+    init: true
+    stop_grace_period: 60s
+    ulimits:
+      memlock: {soft: -1, hard: -1}
+    environment:
+      XEN_SETTINGS: /opt/xenithium/server.env
+      ZE_AFFINITY_MASK: "1"
+      ZE_FLAT_DEVICE_HIERARCHY: FLAT
+    volumes:
+      - /data/models:/data/models:ro
+      - /data/qwen4-w8/.cache:/opt/xenithium/.cache
+      - ./server.env:/opt/xenithium/server.env:ro
+    # The 1-card extra flags (serve-1card.sh): --drafter-feat-tap 1 (q38 drafter
+    # feature taps), --step-rows 32, --decode-wire bf16. --decode-wire is a no-op
+    # on one card (it exchanges rows only with TP2); the tap/rows flags are how the
+    # one-card rig was measured.
+    command:
+      - scripts/start-server.sh
+      - --drafter-feat-tap
+      - "1"
+      - --step-rows
+      - "32"
+      - --decode-wire
+      - bf16

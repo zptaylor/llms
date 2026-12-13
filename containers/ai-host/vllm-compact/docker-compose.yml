@@ -1,0 +1,82 @@
+# Compaction-only engine on the SECOND Arc Pro B70 (card 1, host :8004).
+#
+# pi has no compaction-model setting: auto-compaction, /compact, branch
+# summaries and compaction-loop-hygiene.js all use the session model. The split
+# is a virtual model (dotfiles/pi-agent/agent/extensions/compact-router.js) that
+# sends `reason: "direct"` requests here and every agent-loop request to
+# `qwen3.8` on :8000. Read README.md before changing either side.
+#
+# This engine must never own :8000: the boot-enabled `vllm-qwen38-exl3` keeps
+# that port and card 0, so this unit carries no :8000 Conflicts= and shares no
+# cache volume. Card 1 is pinned with both ZE_AFFINITY_MASK and
+# ONEAPI_DEVICE_SELECTOR, as vllm-qwen38/scripts/serve.sh does for TP1.
+#
+# Model changed 2026-11-09: Qwen3-4B-Instruct-2507 replaces the 30B-A3B AWQ.
+# The MoE could not hold the window on 32 GB (48 KiB/token x 262,144 = 12 GiB of
+# KV beside 16.9 GiB of weights; vLLM clamped it to 180,224 — VLLM-030). The 4B
+# is 7.5 GiB of weights and 72 KiB/token, so 262,144 tokens need 18.0 GiB of KV
+# and fit, and a dense 4B prefills and decodes far faster than the MoE.
+services:
+  vllm-compact:
+    # Same base the int4 davetha path pins (build-image.sh reads it in its FROM
+    # line); the digest is one of the two the vLLM `v0.30.0` tag resolves to for
+    # linux/amd64 -- see docs/vllm-xpu-upgrade-notes.md.
+    image: vllm/vllm-openai-xpu@sha256:fc0e112afb64e3a06fe8daff34652435822a629412f38efce8f0f67a46636b8d
+    container_name: vllm-compact
+    # no auto-restart, same rule as every other engine
+    # (scripts/test-support/test-vllm-no-autorestart.py).
+    restart: "no"
+    ports:
+      - "8004:8004"
+    devices:
+      - /dev/dri:/dev/dri
+    shm_size: "8g"
+    environment:
+      VLLM_TARGET_DEVICE: "xpu"
+      VLLM_XPU_ENABLE_XPU_GRAPH: "1"
+      ZE_FLAT_DEVICE_HIERARCHY: "COMPOSITE"
+      # card 1 of 2; :8000's engine pins 0. ZE_AFFINITY_MASK re-indexes the
+      # surviving card to 0 inside the process, so the selector must name 0 —
+      # `level_zero:1` alongside mask 1 leaves zero visible devices and the
+      # engine dies at init with "No XPU devices are available" (2026-11-09).
+      ZE_AFFINITY_MASK: "1"
+      ONEAPI_DEVICE_SELECTOR: "level_zero:0"
+      PYTORCH_ALLOC_CONF: "expandable_segments:False"
+      HF_HUB_OFFLINE: "1"
+    volumes:
+      - ${HOME}/models/qwen3-4b-instruct-2507:/model:ro
+      - /dev/dri/by-path:/dev/dri/by-path:ro
+      - vllm-compact-vllm-cache:/root/.cache/vllm
+      - vllm-compact-triton-cache:/root/.triton
+    command:
+      # the image entrypoint takes the model path positionally
+      - /model
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8004"
+      # LiteLLM resolves the `compact` group to openai/compact; keep the two
+      # aligned or /model/new registers an id the engine does not serve.
+      - --served-model-name
+      - compact
+      - --dtype
+      - bfloat16
+      # native window; the summarizer receives the whole span pi is cutting, so
+      # it must cover the session window plus its own output. The 4B fits it:
+      # 7.5 GiB of weights + 18.0 GiB of KV at 262,144 (72 KiB/token, fp8).
+      - --max-model-len
+      - "262144"
+      - --gpu-memory-utilization
+      - "0.90"
+      - --kv-cache-dtype
+      - fp8
+      # one compaction at a time; a second request queues instead of preempting
+      - --max-num-seqs
+      - "1"
+      - --max-num-batched-tokens
+      - "8192"
+      - --enable-prefix-caching
+
+volumes:
+  vllm-compact-vllm-cache:
+  vllm-compact-triton-cache:

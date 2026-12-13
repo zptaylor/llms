@@ -1,0 +1,51 @@
+# XeStrata (Strata engine) on card 1 — Qwen3.8-Flash-Next Gyro-Coder, on demand.
+#
+# Build the image once from the upstream checkout (NOT from this directory):
+#   git clone --depth 1 https://github.com/MistVVK/XeStrata /data/xestrata-src/XeStrata
+#   cd /data/xestrata-src/XeStrata/container && PODMAN_COMPOSE_PROVIDER=podman-compose podman-compose build
+# Then run this stack with `systemctl --user start xestrata` (unit in
+# hosts/ai-host/configuration.nix) or the switch script.
+#
+# The model lives on /data (76 GB), not on the 40 GB root LV. The API binds
+# 0.0.0.0:8095 so the LiteLLM container can reach it. Card 1 is isolated with
+# ZE_AFFINITY_MASK=1; the mask re-indexes it to level_zero:0.
+services:
+  xestrata:
+    image: localhost/xestrata:latest
+    container_name: xestrata
+    # no auto-restart, same rule as every engine
+    restart: "no"
+    network_mode: host
+    userns_mode: keep-id
+    group_add:
+      - keep-groups
+    devices:
+      - /dev/dri:/dev/dri
+    security_opt:
+      - label=disable
+    shm_size: "1g"
+    init: true
+    stop_grace_period: 60s
+    environment:
+      HOME: /home/USER
+      STRATA_API_KEY: ${STRATA_API_KEY:?set STRATA_API_KEY in .env}
+    volumes:
+      - /home/USER/.config/xestrata:/home/USER/.config/xestrata
+      - /home/USER/.local/state/xestrata:/home/USER/.local/state/xestrata
+      - /data/xestrata:/data/xestrata
+      - xestrata-cache:/home/USER/.cache
+    command:
+      - --no-browser
+      - --gpu
+      - "1"
+      - --data-dir
+      - /data/xestrata
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8095"
+      - --api-key
+      - ${STRATA_API_KEY:?set STRATA_API_KEY in .env}
+
+volumes:
+  xestrata-cache:

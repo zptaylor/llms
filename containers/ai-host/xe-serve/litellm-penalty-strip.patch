@@ -1,0 +1,32 @@
+--- a/containers/ai-host/litellm/custom_callbacks.py
++++ b/containers/ai-host/litellm/custom_callbacks.py
+@@ -159,6 +159,19 @@
+                 raise _saturation_error(str(exc)) from None
+             except Exception:
+                 pass
++        # xe-serve rejects non-default sampling penalties with a fail-closed 400.
++        # XE_STRIP_PENALTY_GROUPS lists the groups that point at that engine.
++        # Empty by default, so nothing changes for the other backends.
++        try:
++            _strip = {g.strip() for g in os.environ.get(
++                "XE_STRIP_PENALTY_GROUPS", ""
++            ).split(",") if g.strip()}
++            if data.get("model") in _strip:
++                for _key in ("presence_penalty", "frequency_penalty",
++                             "repetition_penalty"):
++                    data.pop(_key, None)
++        except Exception:
++            pass
+         return data
+ 
+     @staticmethod
+--- a/containers/ai-host/litellm/docker-compose.yml
++++ b/containers/ai-host/litellm/docker-compose.yml
+@@ -116,6 +116,7 @@
+       # refuses with a 429 below the floor instead of truncating. Set
+       # VLLM_OUTPUT_CAP=0 to disable without a rebuild.
+       VLLM_ENGINE_BASE: "${VLLM_ENGINE_BASE:-http://host.docker.internal:8000}"
++      XE_STRIP_PENALTY_GROUPS: "${XE_STRIP_PENALTY_GROUPS:-}"
+       VLLM_OUTPUT_CAP: "${VLLM_OUTPUT_CAP:-1}"
+       VLLM_OUTPUT_CAP_MARGIN: "${VLLM_OUTPUT_CAP_MARGIN:-2048}"
+       VLLM_OUTPUT_CAP_FLOOR: "${VLLM_OUTPUT_CAP_FLOOR:-1024}"

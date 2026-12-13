@@ -1,0 +1,90 @@
+# xe-serve (Qwen4-35B-A3B-XeBit4.9) on card 1 — host :8095.
+#
+# Card 1 runs ONE engine at a time (docs/concurrency.md). This stack replaces
+# containers/ai-host/xestrata while it runs; the reciprocal Conflicts= live in the
+# systemd unit in hosts/ai-host/configuration.nix, not here.
+#
+# Card choice: ZE_AFFINITY_MASK=1 keeps card 0 (:8000) untouched. The mask
+# re-indexes the surviving card to level_zero:0 (hosts/ai-host/configuration.nix:1064).
+# The model lives on /data: XeBit4.9 is 22 GiB on disk plus a 19.37 GiB n-gram
+# table, which the 40 GB root LV cannot hold.
+services:
+  xe-serve:
+    image: localhost/xe-serve:latest
+    container_name: xe-serve
+    entrypoint: ["sh", "-c"]
+    # No auto-restart, same rule as every engine here (test-vllm-no-autorestart.py):
+    # a dead engine stays dead so its log survives.
+    restart: "no"
+    network_mode: host
+    userns_mode: keep-id
+    group_add:
+      - keep-groups
+    devices:
+      # Never pin /dev/dri/cardN or renderDN: DRM numbering shifts per boot
+      # (AGENTS.md boot trap 2).
+      - /dev/dri:/dev/dri
+    security_opt:
+      - label=disable
+    shm_size: "1g"
+    init: true
+    stop_grace_period: 60s
+    ulimits:
+      # v0.6.0 probes mlock() before MADV_HUGEPAGE (issue #6 hardening). A user
+      # session caps memlock far below the 19.37 renderDN PLE n-gram table, so the
+      # unit sets LimitMEMLOCK=infinity; otherwise the engine falls back to a partial
+      # mlock with 64 MiB of headroom.
+      memlock: -1
+    environment:
+      HOME: /home/USER
+      ZE_AFFINITY_MASK: "1"
+      XE_NO_UPDATE_CHECK: "1"
+      # Unused by default. v0.6.0 auto-selects prefill_chunk=2048 whenever
+      # max_seq >= 2048 (+0.43 XeBit4 scratch arena).
+      # Set XE_SERVE_EXTRA_ARGS only after a probe proves an accepted value.
+      XE_SERVE_EXTRA_ARGS: ${XE_SERVE_EXTRA_ARGS:-}
+      XE_SERVE_BIND_ARGS: ${XE_SERVE_BIND_ARGS:-}
+    volumes:
+      - /data/models:/data/models:ro
+    # XeBit4.9 (Standard tier, ~4.9 eff. bpw): 18.28 GiB weight VRAM (no MTP
+    # head, no vision; this lane is text-only and runs --mtp-k 0).
+    # Landed budget (int8 KV, 4 slots x 131,071): weights 18.28 + 4-slot KV
+    # pool ~1.8 + arena 0.43 + misc ~0.9 = 20.52 GiB + 1.00 driver reserve
+    # of 30.30 (log receipt). Replay graphs on. Measured warm 245.6 tok/s
+    # aggregate across 4 streams, 64-68 tok/s per stream (bench 2026-12-07).
+    # 131,071/slot is the documented INT32 accumulator ceiling for 4-bit MoE
+    # (upstream docs/BENCHMARKS.md: K <= 131,071 for 4-bit, 262,143 for
+    # 3-bit). XeBit4.9 is 4-bit. Guard: test-xe-serve-lane.sh.
+    # Receipts - wider configs were probed and rejected (fail-closed
+    # check_vram_budget: alloc + extra + 1.00 reserve > 30.30):
+    #   4 x 393,216: fails at every flag combination (stock need 29.40;
+    #   +--no-vision 29.33; +--no-mtp 29.39; +--prefill-chunk 1024 29.40;
+    #   +expert LRU K=224 29.45; K=208 29.30). The upstream "384K on 1x B70"
+    #   figure is single-slot: slots 1..N each allocate full per-layer QSA KV
+    #   caches, so the pool scales with slots x max_seq.
+    #   4 x 373,248 stock: need 29.47. 4 x 262,143 stock: need 29.36.
+    #   3 x 393,216: ~30.6, also fails.
+    #   4 x 262,143 + expert LRU K=224 boots (27.77 GiB) and measures 220
+    #   tok/s aggregate - but violates the INT32 4-bit guard (K <= 131,071),
+    #   so it is not used.
+    # --kv-quant int8 (v0.6.0): 1.969x KV compression on full-attention layers,
+    # bit-exact (ndiff=0). --kv-dtype int8-shared is rejected (bf16 only).
+    # --host 0.0.0.0 is required: the default is 127.0.0.1, and LiteLLM reaches
+    # this engine through host.docker.internal, not through loopback.
+    command:
+      - >-
+        exec /opt/xe-serve/build/xe-serve serve
+        --model /data/models/qwen4-35b-a3b-xebit4.9
+        --max-seq 131071
+        --max-concurrent 4
+        --mtp-k 0
+        --kv-quant int8
+        --ngram-table /data/models/qwen4-35b-a3b-xebit4/ngram_int8_row128.bin
+        --no-vision
+        --no-mtp
+        --reasoning-effort high
+        --port 8095
+        --host 0.0.0.0
+        --served-model-name qwen4-35b-a3b-xebit4.9
+        ${XE_SERVE_BIND_ARGS:-}
+        ${XE_SERVE_EXTRA_ARGS:-}

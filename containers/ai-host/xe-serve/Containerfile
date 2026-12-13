@@ -1,0 +1,53 @@
+# Base image for the xe-serve build on ai-host.
+#
+# install.sh cannot run on the host: it probes `ldconfig -p` for libze_loader.so
+# and `/usr/include/level_zero/ze_api.h`, and prints apt/dnf/pacman remediation.
+# NixOS has none of that, and `apt` is forbidden on the host (AGENTS.md).
+#
+# Base: Fedora 45. Debian stable has no Intel compute runtime in its default
+# main-only sources, and Ubuntu 24.04 ships runtime 23.43 with loader 1.16, too
+# old for a B70 (BMG G31). Fedora 45 carries the stack the host already runs:
+# oneapi-level-zero 1.34.0 and intel-compute-runtime 26.40.40196.15. The working
+# xestrata image ships the same loader and driver versions, so this base is
+# proven on this machine.
+#
+# This image holds the toolchain and the pinned source only. setup.sh runs
+# install.sh in a RUNNING container of this image with /dev/dri attached, then
+# commits the result as localhost/xe-serve:latest. install.sh ends with
+# --list-devices, which needs a real device, so the compile cannot happen in a
+# build stage.
+#
+# Build:
+#   podman build -t localhost/xe-serve-base:latest \
+#     -f ~/nixos-config/containers/ai-host/xe-serve/Containerfile .
+#
+# `ocloc` is not in the Fedora repositories, so install.sh takes its documented
+# fallback: the prebuilt AOT kernel pack, verified against sha256
+# f84615b84094b174... (v0.6.0). The full value is verified by install.sh at build
+# time; see docs/AGENT-UPGRADE-v0.6.0.md.
+FROM docker.io/library/fedora:45
+
+ARG XE_VERSION=v0.6.0
+
+RUN dnf -y install \
+      gcc-c++ cmake python3 git curl ca-certificates \
+      oneapi-level-zero oneapi-level-zero-devel intel-compute-runtime \
+ && dnf clean all >/dev/null 2>&1 || true \
+ && rm -rf /var/cache/dnf
+
+# Pin the tag. `main` installs v0.6.0 today, but an unpinned clone lets a later
+# advance change this lane silently.
+RUN git clone https://github.com/SergiioB/xe-serve /opt/xe-serve \
+ && cd /opt/xe-serve && git fetch --tags && git checkout "${XE_VERSION}"
+
+# Fail the image build if the tag or the Level Zero headers are not what we expect.
+RUN test -f /usr/include/level_zero/ze_api.h \
+ && test -f /opt/xe-serve/install.sh \
+ && grep -q 'XE_SERVE_VERSION="v0.6.0"' /opt/xe-serve/install.sh
+
+# setup.sh compiles in a keep-id container, so the mapped uid must own the tree
+# that install.sh untars the kernel pack into. Without this the pack extraction
+# fails with `tar: ... Cannot open: Permission denied`.
+RUN chmod -R a+rwX /opt/xe-serve
+
+WORKDIR /opt/xe-serve
