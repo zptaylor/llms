@@ -1,6 +1,6 @@
 # B-Line Qwen4-35B-A3B W8A16 on card 1 - host :8095.
 #
-# Engine: Xenithium (nxtlvlyt/b-line, pinned 0e8b35d) built from Containerfile.
+# Engine: Xenithium (nxtlvlyt/b-line, pinned v1.4.1) built from Containerfile.
 # Served: qwen4-35b-a3b-w8 (INT8-row w8r1 weights, int8-v4 KV, 524,288 context,
 #         TP1, 1 slot, adaptive speculative depth, async verification, vision
 #         off, VRAM reserve 1.6 GiB). NOT the short-context-speed lane.
@@ -12,7 +12,7 @@
 # intent; host :8095 binds via XEN_HOST.
 services:
   qwen4-w8:
-    image: localhost/qwen4-w8:0e8b35d
+    image: localhost/qwen4-w8:v1.5.1
     container_name: qwen4-w8
     restart: "no"
     network_mode: host

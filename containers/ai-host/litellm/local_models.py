@@ -40,14 +40,13 @@ from __future__ import annotations
 # the GTX 1070, so the live group on the other card takes its place.
 SMALL_MODEL = "qwen3.8-flash"
 
-# The card-1 lane: boot default is the 27B EXL3 (:8010, containers/ai-host/
-# vllm-qwen3.8-compact); the 4B (:8004, containers/ai-host/vllm-compact) is the
-# fast swap-in. Both serve the same two group names, so a lane swap means
-# re-running register-compact.sh with that lane's port/served id.
-# A SMALL group on purpose: no vram_swap rewriting, and the compressor must never
-# touch a summarization request. pi reaches it through the `qwen3.8-split` virtual
-# model, which routes only `reason: "direct"` requests here.
-COMPACT_MODEL = "compact"
+# The compaction/child lane: card1-llm (qwen4-w8, :8095, 524,288). The old
+# on-demand `compact` group (:8004/:8010) is unregistered; re-run
+# register-compact.sh to bring it back. A SMALL group on purpose: no
+# vram_swap rewriting, and the compressor must never touch a summarization
+# request. pi reaches it through the split virtual model, which routes only
+# `reason: "direct"` requests here.
+COMPACT_MODEL = "card1-llm"
 
 # The card-1 lane (xe-serve :8095 XeBit4.9 boot default; strata/compact on
 # demand) is also hermes' delegation target, so a child keeps tool calling and
@@ -61,29 +60,49 @@ CHILD_GROUPS = ("qwen3.8-compact", "qwen3.8-flash", "card1-llm")
 # Card-1 Strata lane (containers/ai-host/xestrata). It is NOT a vLLM :8000
 # backend: the output cap reads :8000 metrics, so it must not be treated as a
 # primary group, and the compressor must not touch its requests.
-EXTERNAL_GROUPS = ("qwen3.8-flash", "card1-llm")
+EXTERNAL_GROUPS = (
+    "qwen3.8-flash",
+    "card1-llm",
+    # muse aux rows: the compressor must never touch a summarisation
+    # request (DECISIONS doc F6).
+    "muse-deep-aux",
+    "muse-aux",
+)
 
 PRIMARY_GROUPS = (
-    # Card-0 slot alias (see docs/hermes-card-lanes.md): resolves to whatever
-    # owns :8000 -- the 27B stock/EXL3 route or Inkling-2-Mini -- so the live
-    # hermes config can name one group that follows the manual unit swap.
-    # A down :8000 must fail loudly, not silently answer from the other card.
-    "card0-llm",
+    # ai-host-llm: the coding-agent default session group. Glimmer trial (D2=C,
+    # 2026-12-19): the :8000 row is BLOCKED, so the group is card-1 Qwen4 only
+    # (524,288); restore both rows at rollback.
+    "ai-host-llm",
+    # muse-deep/muse: dual-replica trial lanes
+    # (docs/muse-dual-replica-plan.md rev 3). Main rows must not be
+    # in SMALL/EXTERNAL (DECISIONS doc F6). The output cap gates on
+    # is_primary_group and reads :8000 metrics, so muse rows fail open
+    # by design; the row max_tokens 16384 bounds output.
+    "muse-deep",
+    "muse",
 )
 
 SMALL_GROUPS = (
     SMALL_MODEL,
     COMPACT_MODEL,
+    "muse-deep-aux",
+    "muse-aux",
 )
 
-DEFAULT_BACKEND_WINDOW = 163840  # live :8000 (Inkling-2-Mini, 2026-12-11, SIM-007)
+DEFAULT_BACKEND_WINDOW = 524288  # card-1 lane window; the qwen3.8 alias serves qwen4-35b-a3b-w8 on :8095 during the Glimmer trial (2026-12-19)
 BACKEND_WINDOW: dict[str, int] = {
     # Strata lane (on demand): setup's --max-context. qwen4-w8 is the boot
     # default on :8095 and serves 524,288 (int8-v4 KV pool; see
     # containers/ai-host/qwen4-w8/README.md).
     "qwen3.8-flash": 262144,
     "card1-llm": 524288,
-    "qwen4": 524288,
+    "ai-host-llm": 524288,
+    # muse dual-replica (plan rev 3): engine windows.
+    "muse-deep": 524288,
+    "muse-deep-aux": 524288,
+    "muse": 262144,
+    "muse-aux": 262144,
 }
 
 
@@ -92,14 +111,14 @@ def backend_window(model: str) -> int:
     return BACKEND_WINDOW.get(model, DEFAULT_BACKEND_WINDOW)
 
 
-# What the :8000 engine holds *in flight* -- not what one request may be. The live pool
-# (Inkling-2-Mini, adopted 2026-12-11, SIM-007) is 180,832 KV tokens at
-# vllm.gpu_memory_utilization=0.95, max_model_len 163840, batch 1024, drafter, max_num_seqs=1.
-# Measured: sim.jsonl SIM-007 and the vllm-inkling2-mini container README.
-# One sequence is admitted at once, so a client that sizes its window for one
-# session puts one x window on this pool. The guard in
-# scripts/test-support/test-hermes-agent-wiring.py checks that product.
-B70_KV_POOL_TOKENS = 180832
+# What the engines hold *in flight* -- not what one request may be. :8000 runs
+# Muse Glimmer 1.5 (xe-serve): KV pool 1,048,576 tokens (int4 global, batch 1 --
+# the engine rejects --max-concurrent for muse_glimmer). card1 :8095 runs
+# qwen4-w8 (Xenithium): KV pool 524,288 tokens (XEN_CONTEXT=524288, int8-v4
+# pool, XEN_SLOTS=1, TP1). One sequence is admitted at once on each engine, so
+# a client that sizes its window for one session puts one x window on the pool.
+# The guard in scripts/test-support/test-hermes-agent-wiring.py checks that product.
+B70_KV_POOL_TOKENS = 524288
 B70_MAX_NUM_SEQS = 1
 
 
@@ -108,21 +127,26 @@ ESCAPE_GROUP: str | None = None
 COMPRESS_GROUPS = tuple(g for g in PRIMARY_GROUPS if g != ESCAPE_GROUP)
 
 CONTEXT_WINDOW_FALLBACKS: dict[str, list[str]] = {
-    # No group on :8000 has more headroom than the primary, so an oversized
-    # prompt escalates to the other card. card1-llm is the boot lane
-    # (qwen4-w8, 524,288), so the escalation stays routable; a downgraded
-    # lane (xe-serve 131,071 / 27B :8010) fails loudly again, by design.
-    # Over a full window, the card-0 slot escalates to a card-1 lane name.
-    "card0-llm": ["card1-llm"],
-    # pi's compact-router sends agent-loop requests to the qwen3.8 alias of
-    # the same :8000 slot -- it escalates to the same lane (VLLM-064).
-    "qwen3.8": ["card1-llm"],
+    # ai-host-llm resolves to :8110 (muse-deep, 524,288); escalate to the
+    # wide lane on oversize.
+    "ai-host-llm": ["muse"],
+    # muse dual-replica (plan rev 3): muse -> muse-deep is a real
+    # escalation (262,144 -> 524,288); muse-deep -> muse is the
+    # loud-fail formality.
+    "muse-deep": ["muse"],
+    "muse": ["muse-deep"],
 }
 
 FALLBACKS: dict[str, list[str]] = {
     # Card 1 down: compaction still has to run or the session hits the window.
-    # Falling back to the session engine is slower, not wrong.
-    COMPACT_MODEL: ["card0-llm"],
+    # muse-deep (card 0) is the fallback; different model, slower decode,
+    # but summarization still runs.
+    COMPACT_MODEL: ["muse-deep"],
+    # muse dual-replica (plan rev 3): group fallbacks land in the
+    # router_settings DB row at cutover via gen-model-group-config.py
+    # --emit-sql (not per-row).
+    "muse-deep": ["muse"],
+    "muse": ["muse-deep"],
 }
 
 

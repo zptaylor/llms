@@ -1,17 +1,25 @@
 #!/usr/bin/env bash
-# register-card-lanes.sh — upsert the card0-llm / card1-llm slot-alias rows.
+# register-card-lanes.sh — upsert the card-lane DB rows: the card0-llm /
+# card1-llm slot aliases, the ai-host-llm both-cards group, and the qwen3.8 alias.
 #
-#   card0-llm  the :8000 slot alias (27B route or Inkling-2-Mini). Mirrors the
-#              qwen3.8 DB row exactly; the 27B route and Inkling-2-Mini both
-#              serve /model on :8000, so the served id does not move.
+#   card0-llm  the :8000 slot alias. Serves qwen4-35b-a3b-w8 (the qwen4-w8-card0
+#              lane), the actual model name, matching card1-llm on :8095. The
+#              served id moves with the engine's --served-model-name.
 #   card1-llm  the card-1 slot alias: whatever owns :8095. Boot default is
 #              xe-serve / qwen4-w8 (served as qwen4-35b-a3b-w8, window 524288, 1 slot); a
 #              strata session re-runs this with CARD1_SERVED/CARD1_WINDOW from
 #              the strata .env. Window = the engine n_ctx.
+#   ai-host-llm   the both-cards session group: one row per card (:8000 and :8095),
+#              each mirroring its card's slot alias, so the router load-balances.
+#   qwen3.8    legacy alias of the :8000 slot (compact-router agent-loop target);
+#              mirrors card0-llm.
 #
-# Both rows are engine-level-fallback-free: a dead card must fail loudly. The
+# All rows are engine-level-fallback-free: a dead card must fail loudly. The
 # repo owns the routing decision in local_models.py + config.yaml; this script
 # only registers the DB rows against the pinned group names.
+#
+# The lookup keys on (model_name, api_base) so the two ai-host-llm rows are told
+# apart; a :8000 engine swap re-points every :8000 row in one sweep (VLLM-069).
 set -euo pipefail
 
 LITELLM_PORT="${LITELLM_PORT:-4000}"
@@ -25,13 +33,13 @@ DUMMY_KEY="sk-no-""key-required"
 CARD0_KEY="$DUMMY_KEY"
 CARD1_KEY="${STRATA_KEY:-$DUMMY_KEY}"
 [ -n "$STRATA_KEY" ] || echo "warn: STRATA_API_KEY not found in $XESTRATA_ENV; card1-llm gets the dummy key" >&2
-CARD0_SERVED="${CARD0_SERVED:-/model}"
+CARD0_SERVED="${CARD0_SERVED:-qwen4-35b-a3b-w8}"
 CARD1_SERVED="${CARD1_SERVED:-qwen4-35b-a3b-w8}"
-# Inkling-2-Mini aoe1 (SIM-007) serves 163,840. Keep the row at engine truth:
-# an advertised 262,144 forwards prompts the engine rejects (VLLM-064).
-WINDOW="${WINDOW:-163840}"
+# qwen4-w8-card0 serves 524,288 on :8000. Keep the row at engine truth:
+# an advertised window above the engine rejects prompts (VLLM-064).
+WINDOW="${WINDOW:-524288}"
 CARD1_WINDOW="${CARD1_WINDOW:-524288}"   # the qwen4-w8 engine window (:8095)
-CARD0_MAX_IN="${CARD0_MAX_IN:-155648}"   # 163,840 window - 8,192 out
+CARD0_MAX_IN="${CARD0_MAX_IN:-516096}"   # 524,288 window - 8,192 out
 CARD1_MAX_IN="${CARD1_MAX_IN:-516096}"   # 524288 - 8192 max_output
 MAX_OUT="${MAX_OUT:-8192}"
 CARD0_MAX_PARALLEL="${CARD0_MAX_PARALLEL:-4}"
@@ -40,8 +48,16 @@ CARD0_MAX_PARALLEL="${CARD0_MAX_PARALLEL:-4}"
 # the engine instead of 429ing at the proxy.
 CARD1_MAX_PARALLEL="${CARD1_MAX_PARALLEL:-4}"
 
+# Source the proxy .env when the key is not already in the environment, so the
+# script also works from a systemd unit: a child bash does not inherit the
+# caller's unexported shell variables. Mirrors qwen4-w8/register-with-litellm.sh.
+if [ -z "${LITELLM_MASTER_KEY:-}" ] && [ -f "$(cd "$(dirname "$0")" && pwd)/.env" ]; then
+  set -a
+  . "$(cd "$(dirname "$0")" && pwd)/.env"
+  set +a
+fi
 if [ -z "${LITELLM_MASTER_KEY:-}" ]; then
-  echo "LITELLM_MASTER_KEY not set — source the proxy .env first" >&2
+  echo "LITELLM_MASTER_KEY not set — set it in containers/ai-host/litellm/.env" >&2
   exit 1
 fi
 
@@ -84,8 +100,10 @@ PYEOF
 import sys, json
 d = json.load(sys.stdin)
 target = '$name'
+target_base = '$api_base'
 for m in d.get('data', []):
-    if m.get('model_name') == target:
+    lp = m.get('litellm_params') or {}
+    if m.get('model_name') == target and lp.get('api_base') == target_base:
         print(m.get('model_info', {}).get('id', ''))
         break
 ")
@@ -105,7 +123,7 @@ for m in d.get('data', []):
   echo
 }
 
-# card0-llm: mirror the qwen3.8 DB row (same :8000 backend, /model served id).
+# card0-llm: the :8000 slot, served as qwen4-35b-a3b-w8 (the actual model name).
 upsert "card0-llm" "http://host.docker.internal:${CARD0_PORT}/v1" "$CARD0_SERVED" \
   "$CARD0_MAX_IN" "$WINDOW" "$CARD0_MAX_PARALLEL" 2 "$CARD0_KEY"
 
@@ -113,13 +131,25 @@ upsert "card0-llm" "http://host.docker.internal:${CARD0_PORT}/v1" "$CARD0_SERVED
 upsert "card1-llm" "http://host.docker.internal:${CARD1_PORT}/v1" "$CARD1_SERVED" \
   "$CARD1_MAX_IN" "$CARD1_WINDOW" "$CARD1_MAX_PARALLEL" 1 "$CARD1_KEY"
 
+# ai-host-llm: the both-cards session group. One row per card so the router
+# load-balances across :8000 and :8095; each row mirrors its card's slot alias.
+upsert "ai-host-llm" "http://host.docker.internal:${CARD0_PORT}/v1" "$CARD0_SERVED" \
+  "$CARD0_MAX_IN" "$WINDOW" "$CARD0_MAX_PARALLEL" 2 "$CARD0_KEY"
+upsert "ai-host-llm" "http://host.docker.internal:${CARD1_PORT}/v1" "$CARD1_SERVED" \
+  "$CARD1_MAX_IN" "$CARD1_WINDOW" "$CARD1_MAX_PARALLEL" 1 "$CARD1_KEY"
+
+# qwen3.8: legacy alias of the :8000 slot (compact-router agent-loop target).
+# Mirrors card0-llm so a :8000 engine swap re-points it in the same sweep.
+upsert "qwen3.8" "http://host.docker.internal:${CARD0_PORT}/v1" "$CARD0_SERVED" \
+  "$CARD0_MAX_IN" "$WINDOW" "$CARD0_MAX_PARALLEL" 2 "$CARD0_KEY"
+
 echo
-echo "== resulting card0-llm / card1-llm rows:"
+echo "== resulting card-lane rows:"
 curl -s -X GET "$API/model/info" -H "Authorization: Bearer $LITELLM_MASTER_KEY" | python3 -c "
 import sys, json
 d = json.load(sys.stdin)
 for m in d.get('data', []):
-    if m.get('model_name') in ('card0-llm', 'card1-llm'):
+    if m.get('model_name') in ('card0-llm', 'card1-llm', 'ai-host-llm', 'qwen3.8'):
         lp = m.get('litellm_params') or {}
         mi = m.get('model_info') or {}
         print(m['model_name'], '| model:', lp.get('model'), '| api_base:', lp.get('api_base'),

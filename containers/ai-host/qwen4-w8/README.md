@@ -5,9 +5,33 @@ LiteLLM `card1-llm`/`qwen4` rows point at it (VLLM-063). Boot default since
 2026-12-12: `qwen4-w8.service` has `wantedBy = [ "default.target" ]`.
 `xe-serve` (XeBit4.9) is stopped and on demand.
 
+Upgrade note (2026-12-21): the engine build moved v1.1.2 -> v1.4.1 (tag `53869cd`,
+the upstream "Latest" stable). User-directed: stay on the latest stable for the
+concurrent-session headroom v1.4.x adds (multi-slot, prefix cache, KV spill);
+the post-swap gate confirms parity or better (VLLM-073).
+Image `localhost/qwen4-w8:v1.4.1` (`71a719889165`): built from the v1.4.1 tree via
+the upstream docker/Dockerfile (identical to the vendored Containerfile body at
+v1.1.2 and v1.4.1; host-test gate passed at build) and re-tagged for this lane.
+Verified before the swap: the `qwen4-35b-a3b-w8` preset is byte-identical
+v1.1.2..v1.4.1 and all 27 `server.env` keys are known at v1.4.1. Serving params
+unchanged (524,288 window, 1 slot, int8-v4 KV, DFlash2 drafter); zero LiteLLM row
+edits. Gate and receipts: VLLM-073. Rollback: revert both compose image tags to
+v1.1.2 (`cbc03b365dd4`) and restart the units.
+
+Upgrade note (2026-12-18): the engine build moved `0e8b35d` -> `v1.1.2`
+(tag `172857c7`) on both lanes, staged card1-first so ai-host-llm always had a
+functioning card. Served id, window (524,288), `server.env`, and every
+LiteLLM row are unchanged; no routing edit was needed. Gates: 102/102
+upstream host tests inside the image build; load check on both ports
+(build `v1.1.2`, id, 524288, 1 slot); tool-call contract probe; decode
+receipts :8095 151.1/199.5 tok/s and :8000 197.0/226.0 against the 0e8b35d
+baselines 136.9/228.0 and 98.8/145.3 (same probe, live box). Rollback:
+`localhost/qwen4-w8:0e8b35d` stays in the image store; revert the compose
+image tag and restart. Record: VLLM-071, SIM-013/SIM-014.
+
 ## What this lane is
 
-Xenithium (nxtlvlyt/b-line, pinned `0e8b35d`, engine build from the vendored
+Xenithium (nxtlvlyt/b-line, pinned `v1.1.2`, engine build from the vendored
 Containerfile), one GPU (card 1), serving **qwen4-35b-a3b-w8**:
 
 - INT8-row expert weights (`w8r1`, per-row FP32 quant scales), BF16 activations
@@ -26,7 +50,7 @@ DFlash2 drafter weight (~0.8 GiB), weights at /data/models.
 
 ## Flip steps (do not skip the gate)
 
-**Pinned rev note:** the checkpoint is verified at 0e8b35d (Dec 10). The original
+**Pinned rev note (history):** the checkpoint was verified at 0e8b35d (Dec 10); the lane now runs v1.1.2 (upgrade note above). The original
 staged pin cef0952 (Dec 8) failed its own upstream host-test gate (launch #10:
 XEN_W8_ONE_CARD missing from the launcher schema, and thinking-budget-host #18:
 4 sub-checks). Upstream fixed both in c40b70c / cc4da9a / 88a769d, all of which
@@ -37,8 +61,8 @@ build rev.
 1. Build the image (once per checkout):
    ```
    podman build -f containers/ai-host/qwen4-w8/Containerfile \
-     --build-arg XEN_BUILD_REV=0e8b35d \
-     -t localhost/qwen4-w8:0e8b35d .
+     --build-arg XEN_BUILD_REV=v1.1.2 \
+     -t localhost/qwen4-w8:v1.1.2 .
    ```
    Digest-pin the tag after the build (mirror the xe-serve practice).
 

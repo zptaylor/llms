@@ -68,9 +68,10 @@ import urllib.request
 ENGINE_BASE = os.environ.get(
     "VLLM_ENGINE_BASE", "http://host.docker.internal:8000"
 ).rstrip("/")
-# `/model` is the served id the :8000 compose pins -- every owner of that port
-# (abliterated, stock, mixedk, davetha) mounts its checkpoint at /model.
-ENGINE_MODEL_ID = os.environ.get("VLLM_ENGINE_MODEL_ID", "/model")
+# The :8000 lane (card0-llm) serves the actual model name, matching card1-llm
+# on :8095. Override with VLLM_ENGINE_MODEL_ID if the :8000 owner changes to an
+# engine that serves a different id (the old EXL3 owners mounted at /model).
+ENGINE_MODEL_ID = os.environ.get("VLLM_ENGINE_MODEL_ID", "qwen4-35b-a3b-w8")
 
 ENABLED = os.environ.get("VLLM_OUTPUT_CAP", "1").strip().lower() not in (
     "0",

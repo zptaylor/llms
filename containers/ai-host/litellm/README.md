@@ -15,14 +15,14 @@ below is the reference set that must be present in the DB; exact
 
 | Name | Resolves to | Purpose |
 |---|---|---|
-| `qwen3.8` | local vLLM `/model` :8000 (`vllm-qwen3.8-exl3`) | **pinned** primary. 253,952 input + 8,192 output = the 262,144 window. No fallback: a down engine surfaces the real error instead of silently serving another model |
-| `card0-llm` | slot alias: whatever owns `:8000` | mirrors the `qwen3.8` row; registered by `register-card-lanes.sh` |
-| `card1-llm` | slot alias: whatever owns `:8095` | card-1 lane (qwen4-w8, live since 2026-12-12); registered by `register-card-lanes.sh`, no fallback |
-| `qwen4` | xe-serve/qwen4-w8 `:8095` | card-1 sessions; registered by the lane's register script |
-| `compact` | 4B vLLM `:8004` (`vllm-compact`, on demand) | compaction lane and `SMALL_GROUPS` member; re-run `register-compact.sh` after a swap |
+| `ai-host-llm` | trial D2=C: card1 only — `:8095` (qwen4-w8); the `:8000` row is BLOCKED (Glimmer) | **the default session group.** During the Glimmer trial (SIM-021) it resolves to the card-1 lane only. Rollback restores the :8000 row (qwen4-w8-card0) and the router load-balances across both cards. Registered by `register-card-lanes.sh` |
+| `card0-llm` | slot alias: whatever owns `:8000` (trial: Muse Glimmer 1.5, `muse-glimmer-1.5-30b`) | **pinned** primary. Trial: 1,040,384 input + 8,192 output = the 1,048,576 window, cap 1 (batch-1 engine truth). Rollback (qwen4-w8-card0): 516,096 input + 8,192 output = the 524,288 window; escalates to `card1-llm` on an oversized prompt; a down engine otherwise surfaces the real error |
+| `card1-llm` | slot alias: whatever owns `:8095` (qwen4-w8 serves `qwen4-35b-a3b-w8`) | card-1 lane, live since 2026-12-12; 524,288 window. `COMPACT_MODEL` and a `SMALL_GROUPS` member; falls back to `card0-llm`. Registered by `register-card-lanes.sh` |
+| `qwen3.8` | legacy alias of the `:8000` slot (trial D2=C: re-pointed to `:8095` Qwen4) | compact-router agent-loop target; mirrors the slot alias. Rollback restores the :8000 mirror; escalation to `card1-llm` on an oversized prompt (VLLM-064) |
+| `qwen4` | card-1 lane register-script default (`qwen4-w8/register-with-litellm.sh`) | the card-1 sessions group; `card1-llm` is the stable slot alias. Not a `PRIMARY_GROUPS` member |
 | `qwen3.8-compact` | EXL3 `:8010` (`vllm-qwen3.8-compact`, on demand) | hermes summariser + two children; pinned, no fallback |
-| `qwen3.8-flash` | xestrata `:8095` (on demand) | registered only while the lane runs |
-| `HOST-Z-llm` | HOST-Z llama.cpp `:8011` (off-fleet, on demand) | pinned, no fallback; register from ai-host |
+| `qwen3.8-flash` | xestrata `:8095` (on demand) | 262,144 window; registered only while the lane runs |
+| `HOST-Z-llm` | HOST-Z llama.cpp — **HOST-Z is a SEPARATE MACHINE** (off-fleet tailnet laptop, RTX 3050 4 GB, not ai-host); default lane LFM2.5-24B-A2B `:8014` since 2026-12-14; qwen4 `:8011` on demand | pinned, no fallback; register from ai-host over the tailnet IP |
 | `hermes` | hermes-agent gateway `:8001` | **pinned** second-brain agent. Registered by `register-hermes.sh`, no fallback in either direction |
 | `copilot-*` | github_copilot (enterprise) | orchestrator tier; **not registered** — run `register-copilot-orchestrator.sh` first |
 | `oc-deepseek-v4.1-flash` | OpenCode Go `deepseek-v4.1-flash` | 1M ctx. Cheap coding lane |
@@ -42,25 +42,22 @@ Removed because no backend answered or nothing used them: `oc-kimi-k2.7-code` (d
 The GTX 1070 is gone, the DeepSeek and NVIDIA keys answer with
 `AuthenticationError`, :8011 is down, and `auto`/`free` were never DB rows.
 
-**Every** primary group (`qwen3.8`, `qwen3.8-65k`, `qwen3.8-96k`, `b70`,
-`local`) carries a `context_window_fallbacks` entry: the capped aliases escalate
-to `qwen3.8`, the full-window groups escalate to `qwen3.8-flash` on the other
-card. The table is authoritative in `../local_models.py`
-(`CONTEXT_WINDOW_FALLBACKS`) — the callbacks/compressor derive from it and
-`scripts/gen-model-group-config.py --check` guards `config.yaml` against drift.
+The **primary** groups (`card0-llm`, `ai-host-llm` in `PRIMARY_GROUPS`) and the
+`qwen3.8` alias carry a `context_window_fallbacks` entry: an oversized prompt
+escalates to `card1-llm` on the other card. `card1-llm` (`COMPACT_MODEL`) carries
+a plain `fallbacks` entry to `card0-llm`. The tables are authoritative in
+`local_models.py` (`CONTEXT_WINDOW_FALLBACKS`, `FALLBACKS`) — the
+callbacks/compressor derive from them and `scripts/gen-model-group-config.py
+--check` guards `config.yaml` against drift.
 
 The entry **must exist for every nameable group**: the router matches by exact
 string equality on the group name (`litellm/router.py:6960`), so a group with no
 key silently re-raises the HTTP 400 (log tell: `Received Model Group=<name>`).
-That was the bug when only `qwen3.8-65k`/`auto` were listed.
 
-There is deliberately **no bigger rung** on `:8000`. `qwen3.8-96k` resolves to
-the *same* `api_base` as `qwen3.8`, so escaping to it re-sends the identical
-prompt to the identical cap — litellm even skips it as a duplicate target. The
-other card (`qwen3.8-flash`, 114,688 tokens) is *smaller* than the 262,144
-primary window, so this chain **cannot actually rescue an oversized prompt** on
-this box; it exists so the router fails over instead of hard-400ing on a missing
-key. Real oversize protection is pi's `contextWindow` plus the compression hook.
+Both B70 cards now run qwen4-w8 at a 524,288 window with one decode slot each
+(`XEN_SLOTS=1`). `ai-host-llm` spans both cards at that window already, so its
+`card1-llm` escalation is a formality (same window), not extra headroom. Real
+oversize protection is pi's `contextWindow` plus the compression hook.
 
 Keep in mind: a prompt that *fits* but leaves no room for output does not 400 —
 it comes back as `finish_reason=length` with ~1 token, which truncates tool
@@ -109,10 +106,10 @@ key `opencode_api_key`, which reaches the container as `OPENCODE_API_KEY`.
 - **Add/update/delete models:** `POST /model/new`, `/model/update`,
   `/model/delete` (or the Admin UI at `/ui`), e.g.
   `curl -X POST http://localhost:4000/model/new -H 'Authorization: Bearer $LITELLM_MASTER_KEY' -H 'Content-Type: application/json' -d '{...}'`.
-- All **local-only** groups (`local`, `qwen3.8`, the pinned aliases,
-  `b70`) intentionally have **no cloud fallback** — a local
+- All **local-only** groups (`card0-llm`, `ai-host-llm`, `card1-llm`, `qwen3.8`,
+  the pinned aliases) intentionally have **no cloud fallback** — a local
   request can never be routed to a remote model.
-- Fallback routing between groups (e.g. `compact`: qwen3.8) is DB-managed
+- Fallback routing between groups (e.g. `card1-llm`: `card0-llm`) is DB-managed
   and must stay in sync with `config.yaml` `fallbacks:` + `custom_callbacks.py`
   `_FALLBACK_OVERRIDES`. The value must be a **list**; a mapping there is
   malformed and makes `GET /fallback/<group>` 500 (a stale
@@ -173,9 +170,9 @@ which answered four hermes requests with `ContextWindowExceededError` on
 2026-10-15), then sends
 `max_tokens = min(the client's own, pool − prompt − margin, VLLM_OUTPUT_CAP_MAX)`,
 tightened by live occupancy **only while another request is running**: with
-`max_num_seqs=2` a request that arrives while a sibling is actually decoding is
-charged for it, while a merely queued request is not charged for a sibling that
-will finish before it runs. The absolute ceiling is load-bearing, not tuning:
+`max_num_seqs=1` (the current qwen4-w8 engine) the engine serializes, so the
+occupancy term only tightens a request that arrived while a sibling was still
+decoding — never the one holding the pool. The absolute ceiling is load-bearing, not tuning:
 the dynamic term alone resolves to `window − prompt` for a client that sends no
 `max_tokens`, i.e. ~250K output tokens, and one such turn held the only sequence
 slot for 78+ minutes (2026-10-15) while everything else queued behind it. Below
@@ -208,21 +205,16 @@ idempotent; `--check` reports drift without changing anything.
 | `timeout` / `stream_timeout` | `1800` | vLLM never times out a request, so a dead turn would hold one of the engine's two sequence slots indefinitely. 30 min covers a full-window prefill plus the 24,576-token output cap (~10 min at 40 tok/s measured) with margin. |
 | `num_retries` | `2` | Three attempts. LiteLLM's router owns retries and pins the provider SDK's `max_retries` to `0`, so set `num_retries`, not `max_retries`. Backoff is exponential (0.5 s, 1 s, … capped at 8 s) plus jitter; a local 429 has no `Retry-After`, so this is the whole wait. |
 
-Each alias (`qwen3.8`, `qwen3.8-65k`, `qwen3.8-96k`, `auto`, `b70`, `local`,
-`qwen3.8-exl3`) is a separate deployment with its own counter, so the cap is
-per alias, not per engine — clients should share one group. The engine itself
-runs `max_num_seqs=2` since 2026-10-18 (`../vllm-qwen3.8-exl3/docker-compose.yml`),
-matching the proxy cap; its pool at 2 is 301,541 tokens, so one full 262,144
-window still fits. **Two** near-full windows do not fit, and that is the number
-to hold: the cap here bounds *how many* requests reach the engine, the client's
-`model.context_length` bounds *how big* each one is, and the invariant is
-`max_parallel_requests x (context_length + max_tokens) <= B70_KV_POOL_TOKENS`.
-hermes carries the other half at `context_length 131072`, under the 142,578
-ceiling that the pool allows per request (see
-`hermes-agent/hermes-config.yaml`); it was 163,840 until 2026-10-20, which put
-344,064 tokens of demand on a 301,541-token pool and produced the VLLM-027
-preemption storm. Watch `num_preemptions_total`; a step means some client's
-window grew past half the pool.
+Each `:8000` deployment (`card0-llm`, the `ai-host-llm` `:8000` row, `qwen3.8`) is
+a separate deployment with its own counter, so the cap is per deployment, not
+per engine — clients should share one group. The engine itself runs one decode
+slot (`XEN_SLOTS=1`) with a 524,288-token KV pool, so a single full window fills
+the pool and the engine serializes requests. The invariant the wiring guard
+checks is `seqs x (context_length + max_tokens) <= B70_KV_POOL_TOKENS`; at one
+slot that is `1 x (499,712 + 24,576) = 524,288`, which exactly fills the pool.
+hermes carries its session at `context_length 499712` (see
+`hermes-agent/hermes-config.yaml`). Watch `num_preemptions_total`; a step means
+some client's window grew past the pool.
 
 The register scripts seed the same values on new rows. Re-run the guard script
 after adding a `:8000` alias:
@@ -254,16 +246,18 @@ bash apply-engine-guards.sh           # apply to every :8000 row
 - **Throughput/latency:** `HOST-B/scripts/litellm-tokspeed.sh` — `--live`
   streams to :8000 over Tailscale; `--audit` reads the in-container SQLite DB.
 
-> **vLLM served-name quirk:** the Arc XPU vLLM fork **ignores
-> `--served-model-name`** and registers the mount path `/model` as the served
-> name (startup log: `served_model_name=/model`). The `qwen3.8` / `local` /
-> `auto` rows therefore forward `litellm_params.model: openai//model` — that
-> is what the fork accepts. If the image is ever upgraded to one that honors
-> the flag, switch those rows back to `openai/qwen3.8`.
+> **Served name:** the `:8000` owner serves its real model name and the
+> LiteLLM rows forward it (rollback qwen4-w8-card0: `openai/qwen4-35b-a3b-w8`;
+> trial Muse Glimmer: `openai/muse-glimmer-1.5-30b`). The legacy `openai//model`
+> convention (forwarding the mount path `/model`) belonged to the older Arc XPU
+> vLLM fork that ignored `--served-model-name`; that engine is no longer the
+> `:8000` owner. If a swap ever returns to a fork that serves `/model`, re-point
+> the rows back to `openai//model` (see VLLM-069).
 
-> **Guardrails:** `config.yaml` guardrails: (Presidio + regex) mask
-> PII/PHI on all traffic and rehydrate it in responses — including inbound
-> NVIDIA rows.
+> **Guardrails:** `config.yaml` guardrails: the `pii-content-filter` regex set
+> (`default_on: true`) masks credentials on all traffic; the Presidio PII/PHI
+> guardrail (`presidio-phi`) is `default_on: false` and its PII/PHI categories
+> are disabled, so it is opt-in, not on all traffic.
 >
 > **Credential masking:** both guardrails carry the same regex set — the
 > `litellm_content_filter` `patterns` in `config.yaml` and Presidio's
@@ -284,12 +278,12 @@ bash apply-engine-guards.sh           # apply to every :8000 row
 > and replaces every match in every message with `[REDACTED-<pattern>]`.
 > The same test also asserts this wiring. Verified live: a fake
 > `MY_API_KEY=<token>` line no longer reaches the engine; normal traffic on
-> `qwen3.8-flash` and `inkling2-mini` is unchanged.
+> `qwen3.8-flash` and `card0-llm` is unchanged.
 
 Usage:
 
 ```bash
 curl http://localhost:4000/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"auto","messages":[{"role":"user","content":"hi"}]}'
+  -d '{"model":"ai-host-llm","messages":[{"role":"user","content":"hi"}]}'
 ```

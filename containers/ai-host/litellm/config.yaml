@@ -39,19 +39,24 @@ general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
   store_model_in_db: true
   fallbacks:
-    - compact:
-        - card0-llm
-    # No `hermes:` entry: the hermes-agent group is PINNED (fails loudly) — it
-    # mediates its own tool calls/memory, so answering from another backend would
-    # silently skip the second brain. (A malformed dict entry used to sit here and
-    # made GET /fallback/hermes 500.)
-    # No `card0-llm:` entry: the primary group is pinned. Every target below names
-    # a registered deployment — a fallback to a missing group is dropped silently.
+    - card1-llm:
+        - muse-deep
+    - muse-deep:
+        - muse
+    - muse:
+        - muse-deep
+    # No hermes entry: the hermes-agent group is PINNED (fails loudly) - it
+    # mediates its own tool calls/memory, so answering from another backend
+    # would silently skip the second brain.
+    # Primary groups are pinned. Every target above names a registered
+    # deployment - a fallback to a missing group is dropped silently.
   context_window_fallbacks:
-    - card0-llm:
-        - card1-llm
-    - qwen3.8:
-        - card1-llm
+    - ai-host-llm:
+        - muse
+    - muse-deep:
+        - muse
+    - muse:
+        - muse-deep
 
 guardrails:
   - guardrail_name: "pii-content-filter"
@@ -114,7 +119,7 @@ guardrails:
     litellm_params:
       guardrail: custom_callbacks.litellm_presidio
       mode: "pre_call"
-      default_on: true
+      default_on: false
       output_parse_pii: true
       presidio_filter_scope: input
       presidio_language: "en"

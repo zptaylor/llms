@@ -107,7 +107,8 @@ rollback() {
 log "== preflight =="
 [ -f "$MODEL_DIR/config.json" ] || { fail "weights missing: $MODEL_DIR (run setup.sh)"; exit 1; }
 [ -f "$HERE/.env" ] || { fail "$HERE/.env missing (run setup.sh)"; exit 1; }
-podman image exists localhost/xe-serve:latest || { fail "image localhost/xe-serve:latest missing"; exit 1; }
+RUN_IMG="$(grep -m1 'image: localhost/xe-serve' "$COMPOSE" | awk '{print $2}')"
+podman image exists "$RUN_IMG" || { fail "image $RUN_IMG missing (run setup.sh)"; exit 1; }
 wait_http "$API/health/readiness" 30 || { fail "LiteLLM is not ready on :$LITELLM_PORT"; exit 1; }
 if ! systemctl --user is-active --quiet xestrata.service; then
   curl -sf -m 3 "http://127.0.0.1:${XE_PORT}/v1/models" >/dev/null 2>&1 \

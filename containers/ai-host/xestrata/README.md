@@ -60,8 +60,9 @@ bash containers/ai-host/xestrata/switch-lane.sh register down  # after :8010
 bash containers/ai-host/xestrata/switch-lane.sh status
 ```
 
-`xestrata` starts at boot and runs `switch-lane.sh register up` after the model
-loads. `register up` creates `qwen3.8-flash`, points `qwen3.8-compact` and
+`xestrata` is **on demand** (`wantedBy = []`; qwen4-w8 is the card-1 boot
+default). When you start it by hand it runs `switch-lane.sh register up` after
+the model loads. `register up` creates `qwen3.8-flash`, points `qwen3.8-compact` and
 `compact` at Strata, and keeps the hermes default at `qwen3.8`.
 `register down` points them at the 27B, deletes `qwen3.8-flash`, and sets the
 default back to `qwen3.8`.

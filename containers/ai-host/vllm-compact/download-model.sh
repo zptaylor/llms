@@ -72,6 +72,8 @@ load_hf_token() {
     val="$(sops --decrypt --extract '["hf_token"]' "$repo/secrets.yaml" 2>/dev/null || true)"
     case "$val" in
       HF_TOKEN=*) HF_TOKEN="${val#HF_TOKEN=}"; log "HF_TOKEN read from sops hf_token";;
+      "") ;;
+      *) HF_TOKEN="$val"; log "HF_TOKEN read from sops hf_token (raw value)";;
     esac
   fi
   [ -n "${HF_TOKEN:-}" ] || log "note: no HF_TOKEN found (this checkpoint is public; continuing anonymously)"

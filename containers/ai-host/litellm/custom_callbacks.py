@@ -232,7 +232,7 @@ class AsyncPrependServedModel(CustomLogger):
             if isinstance(content, str) and content:
                 if content.startswith("[served:"):
                     return
-                marked_content = self._mark_pii_entities(content)
+                marked_content = AsyncPrependServedModel._mark_pii_entities(content)
                 msg.content = tag + marked_content
                 return
 

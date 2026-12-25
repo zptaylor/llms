@@ -10,7 +10,7 @@
 # table, which the 40 GB root LV cannot hold.
 services:
   xe-serve:
-    image: localhost/xe-serve:latest
+    image: localhost/xe-serve:v0.18.0
     container_name: xe-serve
     entrypoint: ["sh", "-c"]
     # No auto-restart, same rule as every engine here (test-vllm-no-autorestart.py):
@@ -30,7 +30,7 @@ services:
     init: true
     stop_grace_period: 60s
     ulimits:
-      # v0.6.0 probes mlock() before MADV_HUGEPAGE (issue #6 hardening). A user
+      # v0.18.0 probes mlock() before MADV_HUGEPAGE (issue #6 hardening). A user
       # session caps memlock far below the 19.37 renderDN PLE n-gram table, so the
       # unit sets LimitMEMLOCK=infinity; otherwise the engine falls back to a partial
       # mlock with 64 MiB of headroom.
@@ -39,7 +39,7 @@ services:
       HOME: /home/USER
       ZE_AFFINITY_MASK: "1"
       XE_NO_UPDATE_CHECK: "1"
-      # Unused by default. v0.6.0 auto-selects prefill_chunk=2048 whenever
+      # Unused by default. v0.18.0 auto-selects prefill_chunk=2048 whenever
       # max_seq >= 2048 (+0.43 XeBit4 scratch arena).
       # Set XE_SERVE_EXTRA_ARGS only after a probe proves an accepted value.
       XE_SERVE_EXTRA_ARGS: ${XE_SERVE_EXTRA_ARGS:-}
@@ -67,7 +67,7 @@ services:
     #   4 x 262,143 + expert LRU K=224 boots (27.77 GiB) and measures 220
     #   tok/s aggregate - but violates the INT32 4-bit guard (K <= 131,071),
     #   so it is not used.
-    # --kv-quant int8 (v0.6.0): 1.969x KV compression on full-attention layers,
+    # --kv-quant int8: 1.969x KV compression on full-attention layers,
     # bit-exact (ndiff=0). --kv-dtype int8-shared is rejected (bf16 only).
     # --host 0.0.0.0 is required: the default is 127.0.0.1, and LiteLLM reaches
     # this engine through host.docker.internal, not through loopback.

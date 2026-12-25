@@ -68,7 +68,6 @@ NOTE ON THE 307
 the previous 401 "Malformed API Key" errors are gone.
 """
 
-from typing import Any
 
 import litellm
 from litellm.integrations.custom_logger import CustomLogger

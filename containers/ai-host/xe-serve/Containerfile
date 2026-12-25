@@ -13,21 +13,21 @@
 #
 # This image holds the toolchain and the pinned source only. setup.sh runs
 # install.sh in a RUNNING container of this image with /dev/dri attached, then
-# commits the result as localhost/xe-serve:latest. install.sh ends with
+# commits the result as localhost/xe-serve:v0.18.0. install.sh ends with
 # --list-devices, which needs a real device, so the compile cannot happen in a
 # build stage.
 #
 # Build:
-#   podman build -t localhost/xe-serve-base:latest \
+#   podman build -t localhost/xe-serve-base:v0.18.0 \
 #     -f ~/nixos-config/containers/ai-host/xe-serve/Containerfile .
 #
 # `ocloc` is not in the Fedora repositories, so install.sh takes its documented
 # fallback: the prebuilt AOT kernel pack, verified against sha256
-# f84615b84094b174... (v0.6.0). The full value is verified by install.sh at build
-# time; see docs/AGENT-UPGRADE-v0.6.0.md.
+# a2c1b5ecb1ae257c... (v0.18.0). The full value is verified by install.sh at build
+# time; see docs/AGENT-UPGRADE-v0.18.0.md.
 FROM docker.io/library/fedora:45
 
-ARG XE_VERSION=v0.6.0
+ARG XE_VERSION=v0.18.0
 
 RUN dnf -y install \
       gcc-c++ cmake python3 git curl ca-certificates \
@@ -35,15 +35,15 @@ RUN dnf -y install \
  && dnf clean all >/dev/null 2>&1 || true \
  && rm -rf /var/cache/dnf
 
-# Pin the tag. `main` installs v0.6.0 today, but an unpinned clone lets a later
-# advance change this lane silently.
+# Pin the tag. An unpinned clone lets a later advance change this lane silently.
 RUN git clone https://github.com/SergiioB/xe-serve /opt/xe-serve \
  && cd /opt/xe-serve && git fetch --tags && git checkout "${XE_VERSION}"
 
 # Fail the image build if the tag or the Level Zero headers are not what we expect.
 RUN test -f /usr/include/level_zero/ze_api.h \
  && test -f /opt/xe-serve/install.sh \
- && grep -q 'XE_SERVE_VERSION="v0.6.0"' /opt/xe-serve/install.sh
+ && grep -q 'XE_SERVE_VERSION="v0.18.0"' /opt/xe-serve/install.sh \
+ && grep -q 'KERNELS_SHA256="a2c1b5ecb1ae257c8dbd07b041f4f09b78d61fadfcd66452a2d7922be1df0314"' /opt/xe-serve/install.sh
 
 # setup.sh compiles in a keep-id container, so the mapped uid must own the tree
 # that install.sh untars the kernel pack into. Without this the pack extraction

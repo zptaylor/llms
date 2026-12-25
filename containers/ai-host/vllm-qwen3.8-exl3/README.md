@@ -1,56 +1,52 @@
 <!-- Summary: vllm-qwen3.8-exl3 — the EXL3 (exl3xpu engine) route for Qwen3.8-27B on one Arc B70: why it is a separate engine, the pins, profiles, how to start it (unit ownership), memswap membership, measured throughput, traps. -->
-<!-- Map: 1-14 what/why, 15-27 STATUS, 28-45 It is a different engine, not another flag-set, 46-59 The two pins (both verified to exist), 60-98 Profiles, 99-138 Launch, 139-158 What the recipe adds beyond the GPTQ siblings, 159-221 Traps already priced in, 222-260 Starting it — and the unit-ownership gotcha, 261-295 Surviving a reboot, 296-328 Pair membership (memswap), 329-360 Measured on ai-host, 361-485 Speculative decoding: OFF (2026-09-30) then ON at k=1, 486-525 Structured output: the Failed-to-advance-FSM line, 526-581 Structured output: json_schema is broken (open upstream), 582-620 Verification state, 621-712 Auto-mode tool-call leaks, 713-732 Rollback, 733-742 Sibling docs. -->
-# vllm-qwen3.8-exl3 — Qwen3.8-27B EXL3 4.00 bpw on one B70 (host port 8000)
+<!-- Map: 1-14 what/why, 15-50 STATUS, 51-68 It is a different engine, not another flag-set, 69-82 The two pins (both verified to exist), 83-135 Profiles, 136-175 Launch, 176-195 What the recipe adds beyond the GPTQ siblings, 196-274 Traps already priced in, 275-313 Starting it — and the unit-ownership gotcha, 314-346 Surviving a reboot, 347-379 Pair membership (memswap), 380-438 Measured on ai-host, 439-564 Speculative decoding: OFF (2026-09-30) then ON at k=1, 565-604 Structured output: the Failed-to-advance-FSM line, 605-660 Structured output: json_schema is broken (open upstream), 661-699 Verification state, 700-791 Auto-mode tool-call leaks, 792-811 Rollback, 812-821 Sibling docs. -->
+# vllm-qwen3.8-exl3 — Qwen3.8-27B EXL3 4.00 bpw on one B70 (on demand, host port 8000)
 
-**The `:8000` backend.** This started as a *second* route to Qwen3.8-27B on the
-Arc B70, alongside the GPTQ-Int4 containers (`../vllm-qwen3.8-mult/` and
-siblings). On 2026-10-02 it stopped being an alternative: the whole GPTQ family,
-the sleep-mode pair and `-heretic` were **retired into
-[`../.archive/`](../.archive/)**, so this engine owns host `:8000` on its own
-(see "Pair membership" below).
+**On-demand `:8000` swap-in.** This started as a *second* route to Qwen3.8-27B
+on the Arc B70, alongside the GPTQ-Int4 containers. On 2026-10-02 the whole
+GPTQ family was **retired into [`../.archive/`](../.archive/)**, and this
+engine was the `:8000` boot default until 2026-11-27. Since the 2026-12-20
+promotion (SIM-021) `xe-serve-glimmer-card0` holds the slot; start this unit by
+hand to take the card ("Starting it" and "Surviving a reboot" below).
 
 Recipe: `SergiioB/intel-arc-pro-b70-inference-cookbook`,
 `docs/qwen38-27b/EXL3-XPU.md` @ `530ae03`.
 
-## STATUS — live on `ai-host` since 2026-09-28; **boot default again since 2026-10-14**
+## STATUS — live on `ai-host` since 2026-09-28; **on demand since 2026-11-27** (`:8000` slot: `xe-serve-glimmer-card0` since 2026-12-20, SIM-021)
 
-> **Promoted back 2026-10-14** (default until 2026-10-12, then on-demand behind
-> the abliterated engine, now the default again — the non-abliterated
-> checkpoint). Measured on the card that day with MTP k=1 + `max_num_seqs 1` +
-> batch 4096: **130 s to serve**, `GPU KV cache size: 303,056` (1.16× of
-> 262,144; **301,541 = 1.15×** once `max_num_seqs=1` is in effect — the
-> cudagraph/activation footprint moves by ~1.5K tokens), gate PASS, **48.3 tok/s**
-> mean over the prose/code/agent cells
-> (49.7 / 48.5 / 46.6, accept_len 1.65–1.73). The "MTP-on boots stall >26 min in
-> the drafter" note below did **not** reproduce: the same drafter line
-> (`MTP draft head uses 512 of 1940 vocab blocks`) is logged and passed in ~2 s,
-> so the stall is recorded as the 2026-10-12 cold-cache event it was, not a
-> property of this checkpoint. What *did* reproduce is the evict/re-prefill
-> livelock at the engine default `max_num_seqs 16`: two long concurrent requests
-> drove KV to 96.5% and decode to 0.4–0.6 tok/s. The compose pinned
+> Boot-default history: default until 2026-10-12 (then the abliterated
+> engine), promoted back 2026-10-14 → 2026-11-27 (Inkling-2-Mini took the
+> slot); the `:8000` default moved again on 2026-12-17 (qwen4-w8-card0) and
+> 2026-12-20 (Glimmer, SIM-021). Measured 2026-10-14 with MTP k=1 +
+> `max_num_seqs 1` + batch 4096: **130 s to serve**, `GPU KV cache size:
+> 303,056` (1.16× of 262,144; **301,541 = 1.15×** once `max_num_seqs=1` is in
+> effect — the cudagraph/activation footprint moves by ~1.5K tokens), gate
+> PASS, **48.3 tok/s** mean over the prose/code/agent cells (49.7 / 48.5 /
+> 46.6, accept_len 1.65–1.73). The "MTP-on boots stall >26 min in the
+> drafter" note below did **not** reproduce: the same drafter line
+> (`MTP draft head uses 512 of 1940 vocab blocks`) passes in ~2 s; the stall
+> was the 2026-10-12 cold-cache event. What *did* reproduce: the evict/re-prefill
+> livelock at the engine default `max_num_seqs 16` — two long concurrent
+> requests drove KV to 96.5 % and decode to 0.4–0.6 tok/s. The compose pinned
 > `max_num_seqs=1` from 2026-10-14 until **2026-10-18**, when it moved to **2**:
-> the pool is **301,541 tokens** at 2 (1.15×), a clean 2-concurrent probe
-> (2 × 45,062-token prompts) held `Running: 2`, peaked at 60.6 % KV and logged
-> **0 preemptions**, and both turns completed. Two near-full-length sessions
-> can still preempt — watch `num_preemptions_total` and
-> `waiting_by_reason{capacity}`, and roll back to 1 if they move. VLLM-025.
+> pool **301,541 tokens** (1.15×); a 2-concurrent probe (2 × 45,062-token
+> prompts) held `Running: 2`, peaked at 60.6 % KV, logged **0 preemptions**.
+> Two near-full-length sessions can still preempt — watch
+> `num_preemptions_total` and `waiting_by_reason{capacity}`, and roll back to
+> 1 if they move. VLLM-025.
 
-Running as the `:8000` backend, serving model id **`/model`** at the model's
-native **262144** window, verified through the proxy for `qwen3.8`, `local`,
-`b70`, `qwen3.8-65k`, `auto` and `qwen3.8-exl3`. **Tool calling verified**
-(32/32 assertions, raw and through the proxy). **MTP speculative decoding is ON
-at k=1** since 2026-10-02 (it was off from 2026-09-30 — see that section for the
-KV pool it costs and the +59 % it buys): `GPU KV cache size: 303,056 tokens` at
-`0.94`, so one full 262,144-token session still fits (1.16×).
-`gpu_memory_utilization` is **`0.94`** again since **2026-10-07**: rolled back
-from the recipe's `0.965` after a production prefill OOM'd the device
-(`UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY` — at 0.965 only ~1.1 GiB sits outside the
-reserve, less than a large prefill's activation peak). The `0.965` A/B that moved
-it there on 2026-10-06 is `../vllm-qwen3.8-exl3-recipe-test/`. Boot **~6.5 min cold / ~2 min
-warm** (MTP off; **with MTP on it stalls >26 min in the drafter** — see the note
-below). It is **on demand since 2026-10-12** — see "Surviving a reboot". Measured throughput
-and the surprises found on the way: "Measured on ai-host" + "Traps" below. Rollback
-is one command — see "Rollback".
+Started by hand it binds `:8000` and serves model id **`/model`** at the
+model's native **262144** window. **Tool calling verified** (32/32 assertions,
+raw and through the proxy). **MTP speculative decoding is ON at k=1** since
+2026-10-02 (see that section for the KV pool it costs and the +59 % it buys).
+`gpu_memory_utilization` is **`0.94`** since **2026-10-07**: rolled back from
+the recipe's `0.965` after a production prefill OOM'd the device
+(`UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY` — at 0.965 only ~1.1 GiB sits outside
+the reserve, less than a large prefill's activation peak). The `0.965` A/B is
+`../vllm-qwen3.8-exl3-recipe-test/`. Boot **~6.5 min cold / ~2 min warm**.
+Measured throughput and the surprises found on the way: "Measured on ai-host" +
+"Traps" below. Rollback: see "Rollback". LiteLLM rows for the `:8000` slot
+move with the slot, not with this engine: `../litellm/README.md`.
 
 ## It is a different engine, not another flag-set
 
@@ -320,26 +316,23 @@ in `hosts/ai-host/configuration.nix` now has no `wantedBy` — see "Surviving a 
 Declared in `hosts/ai-host/configuration.nix` as
 `systemd.user.services.vllm-qwen38-exl3` (`Type=oneshot`, `RemainAfterExit=true`,
 `ExecStartPre` guards the checkpoint, `TimeoutStartSec=900` for the cold JIT
-boot). **Since 2026-10-12 it has no `wantedBy`**: the boot default is
-`vllm-qwen38-exl3-abliterated`, and the two carry reciprocal `Conflicts=`, so
-starting either hands the card over. Exactly one `vllm-*` backend is boot-enabled
-at a time, on purpose — only one engine can own the card and *which* one is a
-choice. The choice today: **after a reboot the abliterated EXL3 owns
-`:8000`.**
+boot). **It has no `wantedBy`**: an on-demand swap-in. The `:8000` boot default
+is `xe-serve-glimmer-card0` (since the 2026-12-20 promotion, SIM-021);
+`qwen4-w8-card0` is the rollback lane. This unit carries reciprocal
+`Conflicts=` with the other `:8000` owners, so starting it hands the card over.
 
 Enable/disable and verify:
 
 ```bash
 systemctl --user status vllm-qwen38-exl3                        # after a rebuild
-systemctl --user disable --now vllm-qwen38-exl3                 # hand the slot back
-bash scripts/vllm-swap-restart.sh qwen3.8                       # ...to the GPTQ member
+systemctl --user stop vllm-qwen38-exl3                          # hand the slot back
 ```
 
 Two things worth knowing:
 
-- **Mutual exclusion.** The GPTQ members bind the same `:8000` and need the whole
-  card. While this unit is enabled they cannot start; disable it first (the
-  command above) and then bring the GPTQ member up explicitly.
+- **Mutual exclusion.** The other `:8000` owners bind the same port and need
+  the whole card. `Conflicts=` stops the incumbent when this unit starts; stop
+  this unit first (the command above) before handing the card back.
 - **The unit name has no dot** (`vllm-qwen38-exl3`, not `vllm-qwen3.8-exl3`):
   Nix would read the dotted form as attribute selection, and it matches the
   project name podman-compose already uses for this compose file
@@ -381,8 +374,8 @@ normal case here, not an exception. What that means:
   closed on an unreadable member and would refuse every `qwen3.8`/`local`
   request. `MEMSWAP_ENABLED=false` is the live setting and is correct.
 
-Swapping between the two members is a restart, not a sleep/wake:
-`scripts/vllm-swap-restart.sh qwen3.8-exl3` ↔ `... qwen3.8`.
+Swapping members is a restart, not a sleep/wake:
+`scripts/vllm-swap-restart.sh qwen3.8-exl3`.
 
 ## Measured on `ai-host` (2026-09-28, one B70)
 
@@ -394,11 +387,11 @@ Swapping between the two members is a restart, not a sleep/wake:
 
 Cold boot **6.5 min**; warm (cache volume populated) **~2 min**.
 
-> **On-demand since 2026-10-12.** The boot default is now
-> `../vllm-qwen3.8-exl3-abliterated/` (same engine, abliterated checkpoint, ~2x
-> prefill at depth); this unit keeps its own `Conflicts=` so starting it hands the
-> card back. Its `wantedBy` was dropped so a rebuild can no longer swap the engine
-> silently (which it did, 2026-10-12).
+> **On-demand since 2026-11-27.** The `:8000` boot default is now
+> `../xe-serve-glimmer-card0/` (since the 2026-12-20 promotion, SIM-021); this
+> unit keeps its own `Conflicts=` so starting it hands the card back. Its
+> `wantedBy` was dropped so a rebuild can no longer swap the engine silently
+> (which it did, 2026-10-12).
 >
 > **2026-10-12, MTP-on boots are far slower than that.** With
 > `vllm.speculative_config.num_speculative_tokens=1` this engine stalls in the
@@ -408,8 +401,8 @@ Cold boot **6.5 min**; warm (cache volume populated) **~2 min**.
 > cache (the run was stopped; whether it completes is unproven). With
 > `vllm.speculative_config=null` the same container was **healthy in 105 s** and
 > served a 376,253-token pool. So the 6.5/2 min figures above predate the drafter
-> and the draft-vocab pruning. This matters beyond benchmarking: this unit is the
-> engine *was* the boot default until 2026-10-12; the promoted abliterated engine
+> and the draft-vocab pruning. This matters beyond benchmarking: this engine was
+> the boot default until 2026-10-12; the promoted abliterated engine
 > does not carry `draft_vocab` pruning and boots in ~2 min **with** MTP.
 > `../vllm-qwen3.8-exl3-abliterated/` has the same engine and same speed class
 > *with* MTP and boots in ~2 min, because its composed checkpoint carries a stock
@@ -811,10 +804,10 @@ systemctl --user restart vllm-qwen38-exl3
 systemctl --user start vllm-memswap
 ```
 
-No LiteLLM change is needed in either direction: the pinned groups
-(`qwen3.8`, `local`, `b70`, `auto`, `qwen3.8-65k`, `qwen3.8-96k`) are all
-`openai//model` @ `:8000`, and this engine serves the id `/model` thanks to the
-`served_model_name` override.
+LiteLLM rows for the `:8000` slot move with the slot, not with this engine —
+see [`../litellm/README.md`](../litellm/README.md) (trial D2=C: the `:8000` row
+is BLOCKED while Glimmer holds the slot). This engine serves the id `/model`
+thanks to the `served_model_name` override.
 
 ## Sibling docs
 

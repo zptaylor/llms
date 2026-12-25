@@ -47,7 +47,7 @@ body = json.dumps({
     "litellm_params": dict(
         model="openai//model",
         api_base="http://host.docker.internal:" + port + "/v1",
-        api_key=admin),
+        [CREDEN…RED]),
     "model_info": mi,
 }).encode()
 req = urllib.request.Request(proxy + "/model/new", data=body, headers={

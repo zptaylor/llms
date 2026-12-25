@@ -3,11 +3,8 @@
 import argparse
 import json
 import os
-import statistics
 import time
-from typing import List
 
-import torch
 from vllm import LLM, SamplingParams
 
 

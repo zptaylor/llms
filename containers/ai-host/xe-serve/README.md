@@ -1,6 +1,6 @@
 # xe-serve lane -- Qwen4-35B-A3B-XeBit4.9 on card 1 (:8095)
 
-Engine `v0.6.0`. Runtime `docker-compose.yml`.
+Engine `v0.18.0`. Runtime `docker-compose.yml`.
 Status: STOPPED since 2026-12-12. The `qwen4-w8` lane
 (`containers/ai-host/qwen4-w8/`) took :8095 and the LiteLLM card-1 rows (VLLM-063).
 Kept on disk as the fallback lane; re-register the old served id
@@ -9,14 +9,14 @@ Kept on disk as the fallback lane; re-register the old served id
 ## Why this lane
 
 Card 1 runs one engine at a time. This lane replaced `xestrata` at runtime;
-`xestrata` stays the boot default until the gate passes. `xe-serve` is the v0.6.0 staged replacement: verified Qwen4
+qwen4-w8 is the card-1 boot default (since 2026-12-12). `xe-serve` is the v0.18.0 staged replacement: verified Qwen4
 support, one OpenAI-compatible server, and the `qwen4` LiteLLM group.
 
 ## Files
 
 | File | Role |
 |---|---|
-| `Containerfile` | Fedora 45 base, pinned `v0.6.0`, prebuilt kernel pack, fail-closed assertion |
+| `Containerfile` | Fedora 45 base, pinned `v0.18.0`, prebuilt kernel pack, fail-closed version+kernel-SHA assertion |
 | `docker-compose.yml` | runtime command, env, devices, memlock, budget comment |
 | `setup.sh` | base build, engine build, image commit, weight download, probe, receipt |
 | `systemd-unit.nix` | unit definition (empty `wantedBy`, `Conflicts=` with card-1 units) |
@@ -26,21 +26,44 @@ support, one OpenAI-compatible server, and the `qwen4` LiteLLM group.
 `hosts/ai-host/configuration.nix` carries the live systemd unit (same content as
 `systemd-unit.nix`; keep both in sync).
 
-## v0.6.0 changes that matter
+## v0.18.0 upgrade (from v0.6.0) - landed 2026-12-20
 
-| Change | Effect |
-|---|---|
-| pinned `v0.6.0` (was `v0.5.0`) | the tag this lane builds and asserts against |
-| `--kv-quant int8` (new in the compose command) | 1.969x KV compression on full-attention layers; bit-exact (`ndiff=0`); documented for 64K-128K on B70 |
-| XeBit4.9 + 131,071 x 4 slots, DFlash-2 off | 4 parallel streams, 64-68 tok/s per stream warm (245.6 aggregate, bench 2026-12-07); wider windows are impossible (VRAM) or unsafe (INT32 4-bit guard) - receipts in docker-compose.yml |
-| Looped-Qwen4 `--loop` (experimental) | `--max-concurrent 2..4` multi-slot concurrency (1.89-1.98x aggregate). Separate checkpoint surface; not enabled here |
-| `--moe-cache-slots 2..4` (experimental) | T3 layer-major Super-Chunk Prefill. Needs a matching runtime probe; not enabled |
+Pinned `v0.6.0` -> `v0.18.0`. Same model (XeBit4.9), same flags, same card.
+Weights are unchanged: the upstream compatibility matrix keeps XeBit/EXL3
+checkpoints 100% compatible across the v0.x line. The kernel pack is new and
+mandatory: `xe-serve-kernels-v0.18.0.tar.gz`, sha256 `a2c1b5ecb1ae257c...`,
+verified by install.sh. The Containerfile now asserts both the version string
+and the kernel-pack sha (the v0.17.0 line had a P0 prefill miscompile, fixed in
+v0.17.1; v0.18.0 is past it - see upstream docs/AGENT-UPGRADE-v0.17.1.md).
 
-Multi-slot concurrency IS enabled: DFlash-2 is off, so `--max-concurrent 4`
+Speed-relevant changes since v0.6.0 for THIS lane (Qwen4-35B-A3B XeBit4.9,
+`--max-concurrent 4`, `--mtp-k 0`, `--kv-quant int8`, no drafter):
+
+| Area | Change | Source |
+|---|---|---|
+| Decode | v0.14.0 fixed a kernel-lookup typo that silently disabled the fast MoE decode path on XeBit4.9; restoring it is a pure decode win, no flag change | upstream CHANGELOG 0.14.0 |
+| Decode | v0.16.0 cached-MoE route overlap is ON by default (+3.79% decode, `ndiff=0`) | upstream CHANGELOG 0.16.0 |
+| Prefill | v0.15.0 XeBit4.9: 4K prefill +3.7%, 256K +22.6% vs v0.14.0 | upstream BENCHMARKS.md |
+| Correctness | v0.13.0 fixed plain batched decode diverging above 8 concurrent requests; `ndiff=0` now holds at C=9..32 | upstream CHANGELOG 0.13.0 |
+| Speculative (opt-in, NOT enabled here) | XeBit4.9 serial decode ~132 -> MTP-K2 ~175-189 -> DFlash-2 ~183 tok/s (1x B70); needs a drafter checkpoint + flag change | upstream BENCHMARKS.md |
+| KV (opt-in, NOT changed here) | `--kv-quant int4` / `k8v4` free VRAM for a wider window or more slots; int8 stays as landed | upstream CLI-REFERENCE |
+
+These are upstream 1x-B70 figures, not receipts from this card. Re-benchmark the
+lane on v0.18.0 before quoting a new number. The v0.6.0 baseline stays on
+record: 245.6 tok/s aggregate / 64-68 tok/s per stream warm (bench 2026-12-07).
+
+Multi-slot concurrency stays as landed: DFlash-2 is off, so `--max-concurrent 4`
 rides the native continuous-batching scheduler. No looped checkpoint needed.
-Per-stream decode drops to the base rate (no speculative drafting).
+Per-stream decode is the base rate (no speculative drafting).
 
-## Budget (XeBit4.9, int8 KV, 4 slots x 131,071) - landed 2026-12-07
+Rebuild: `bash containers/ai-host/xe-serve/setup.sh` builds the versioned tag
+`localhost/xe-serve:v0.18.0`. The old `localhost/xe-serve:latest` is the v0.6.0
+image and stays in the store. Rollback: revert the compose `image:` to `:latest`
+and restart. Gate before reviving the lane: card-1 handover (qwen4-w8 owns
+:8095), `--list-devices`, the fail-closed VRAM budget, then the bench and
+tool-call gates.
+
+## Budget (XeBit4.9, int8 KV, 4 slots x 131,071) - landed 2026-12-07 (v0.6.0-era; re-verify on first v0.18.0 boot)
 
 | Component | GiB |
 |---|---|
@@ -87,7 +110,8 @@ bash containers/ai-host/xe-serve/switch-lane.sh register up
 ```
 
 `register down` deletes `qwen3.8-flash`, so children stop routing to a dead lane.
-`xestrata` keeps `wantedBy` until the gate passes. The gate is synthetic traffic
+`xestrata` is on demand (`wantedBy = []`); qwen4-w8 is the card-1 boot default.
+The gate is synthetic traffic
 through LiteLLM against the `qwen4` group; no fallback to `:8000` is allowed.
 
 ## Group name
@@ -116,7 +140,7 @@ fail-closed with HTTP 400. Strip the penalty keys in
 - 4-bit MoE: `--max-seq <= 131,071` is documented (INT32 accumulator overflow)
   and enforced for this lane by test-xe-serve-lane.sh (131,071 ceiling, 4-bit).
 - Card 1 runs one engine at a time (`Conflicts=` between xestrata and xe-serve).
-- `xestrata` keeps `wantedBy` until the gate passes.
+- `xestrata` is on demand (`wantedBy = []`); qwen4-w8 is the card-1 boot default.
 - No auto-restart (`Restart="no"`): a dead engine stays dead so its log survives.
 
 ## Glance

@@ -9,8 +9,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="${XE_SERVE_SRC:-/data/xe-serve-src}"
 MODELS="${XE_SERVE_MODELS:-/data/models}"
-IMG="${XE_SERVE_IMAGE:-localhost/xe-serve:latest}"
-VERSION="${XE_SERVE_VERSION:-v0.6.0}"
+IMG="${XE_SERVE_IMAGE:-localhost/xe-serve:v0.18.0}"
+VERSION="${XE_SERVE_VERSION:-v0.18.0}"
 TIER="${XE_SERVE_TIER:-SergiioB/Qwen4-35B-A3B-XeBit4.9}"
 NEED_GIB="${XE_SERVE_NEED_GIB:-44}"
 
@@ -28,8 +28,8 @@ mkdir -p "$MODELS"
 #    Built on every run: podman reuses the cached layers, so an unchanged
 #    Containerfile costs seconds and a changed one is picked up without a manual
 #    image delete.
-BASE="${XE_SERVE_BASE_IMAGE:-localhost/xe-serve-base:latest}"
-log "building $BASE (v0.6.0, cmake, oneapi-level-zero 1.34, intel-compute-runtime 26.40)"
+BASE="${XE_SERVE_BASE_IMAGE:-localhost/xe-serve-base:v0.18.0}"
+log "building $BASE (v0.18.0, cmake, oneapi-level-zero 1.34, intel-compute-runtime 26.40)"
 podman build -t "$BASE" -f "$HERE/Containerfile" "$HERE" || die "base image build failed"
 
 # 2. Compile in a RUNNING container with /dev/dri attached, then commit it.

@@ -55,8 +55,8 @@ instead:
 
 Only one card-1 lane is resident. This container and the EXL3 27B
 (`vllm-qwen3.8-compact`, `:8010`, same checkpoint as `:8000`, 262K real) carry
-reciprocal `Conflicts=`; the EXL3 lane is the boot default because hermes
-compaction needs it continuously. Start this one by hand to prefer speed.
+reciprocal `Conflicts=`; both are **on demand** — the card-1 boot default is
+qwen4-w8 (`:8095`). Start this one by hand to prefer speed.
 
 ## First deployment (on ai-host, as USER)
 

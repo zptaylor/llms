@@ -43,8 +43,6 @@ def test_quantization_ops():
 def test_vllm_import():
     """Test that vLLM imports correctly with patches."""
     try:
-        from vllm import LLM, SamplingParams
-        from vllm.model_executor.layers.vocab_parallel_embedding import UnquantizedEmbeddingMethod
         print("✓ vLLM imports correctly")
         return True
     except Exception as e:

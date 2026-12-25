@@ -28,7 +28,7 @@
       RemainAfterExit = true;
       Restart = "no";
       WorkingDirectory = "/home/USER/nixos-config/containers/ai-host/xe-serve";
-      # v0.6.0 mlock()s the host-RAM PLE n-gram table (19.37 GiB INT8, or 9.54
+      # v0.18.0 mlock()s the host-RAM PLE n-gram table (19.37 GiB INT8, or 9.54
       # GiB LM4) after probing mlock() before MADV_HUGEPAGE. A user session
       # caps memlock far below that, and the engine then falls back to a partial mlock
       # with 64 MiB of headroom (issue #6).
