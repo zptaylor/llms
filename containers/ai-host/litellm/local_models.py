@@ -40,7 +40,7 @@ from __future__ import annotations
 # the GTX 1070, so the live group on the other card takes its place.
 SMALL_MODEL = "qwen3.8-flash"
 
-# The compaction/child lane: card1-llm (qwen4-w8, :8095, 524,288). The old
+# The compaction/child lane: card1-llm (muse-dual wide replica, :8111, 262,144). The old
 # on-demand `compact` group (:8004/:8010) is unregistered; re-run
 # register-compact.sh to bring it back. A SMALL group on purpose: no
 # vram_swap rewriting, and the compressor must never touch a summarization
@@ -96,7 +96,7 @@ BACKEND_WINDOW: dict[str, int] = {
     # default on :8095 and serves 524,288 (int8-v4 KV pool; see
     # containers/ai-host/qwen4-w8/README.md).
     "qwen3.8-flash": 262144,
-    "card1-llm": 524288,
+    "card1-llm": 262144,  # muse-dual wide replica, :8111
     "ai-host-llm": 524288,
     # muse dual-replica (plan rev 3): engine windows.
     "muse-deep": 524288,
