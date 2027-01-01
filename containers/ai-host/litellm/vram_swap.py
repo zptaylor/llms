@@ -1,15 +1,16 @@
-"""vram_swap.py — LiteLLM pre-call hook that makes the requested model the awake one.
+"""vram_swap.py -- LiteLLM pre-call hook for the memswap pair. RETIRED.
 
-WHY
----
-The Arc B70 has one 32 GB card and hosts two vLLM engines (see
-../../docs/vllm-memswap.md): `qwen3.8` on :8000 and `nex-n2.5-mini` on :8003.
-Both processes stay resident, but only one may be awake at a time — the other
-parks its weights in host RAM (`POST /sleep?level=1`). So before a request is
-forwarded upstream, whoever holds the card has to change.
+The two-engine memswap pair this hook served (qwen3.8 on :8000 /
+nex-n2.5-mini on :8003) is gone: both cards now run independent muse replicas
+(muse-deep :8110, muse-wide :8111) with no VRAM swapping, and the coordinator
+registry in memswap/members.json is empty. The hook stays registered in
+config.yaml but is inert unless MEMSWAP_ENABLED is set; with the default
+empty MEMBERS_ENV / STICKY_ENV it resolves no model and forwards nothing.
+Do not re-enable it without repopulating memswap/members.json and re-testing
+against a live coordinator.
 
-That decision belongs to the coordinator alone (scripts/vllm-memswapd.py). This
-hook is just the request-path client of it: it asks the coordinator to make the
+The sections below describe what the hook does when enabled.
+
 requested model awake, and routes the request to whichever concrete member the
 coordinator says is now serving.
 
@@ -61,8 +62,8 @@ ENABLED = os.environ.get("MEMSWAP_ENABLED", "false").strip().lower() in ("1", "t
 ENGINE_HOST = os.environ.get("MEMSWAP_ENGINE_HOST", "host.docker.internal")
 ENSURE_TIMEOUT_S = float(os.environ.get("MEMSWAP_ENSURE_TIMEOUT_S", "2400"))
 NAMES_TTL_S = float(os.environ.get("MEMSWAP_NAMES_TTL_S", "60"))
-MEMBERS_ENV = os.environ.get("MEMSWAP_MEMBERS", "qwen3.8:8000,nex-n2.5-mini:8003")
-STICKY_ENV = os.environ.get("MEMSWAP_STICKY", "b70,local,auto-local")
+MEMBERS_ENV = os.environ.get("MEMSWAP_MEMBERS", "")
+STICKY_ENV = os.environ.get("MEMSWAP_STICKY", "")
 
 
 def _bootstrap_names() -> dict[str, int]:

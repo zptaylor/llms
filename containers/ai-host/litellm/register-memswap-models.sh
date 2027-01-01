@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# RETIRED: the memswap pair (qwen3.8 on :8000 / nex-n2.5-mini on :8003) is
+# gone. Both cards now run independent muse replicas. This script would
+# register a dead engine on :8003, so it refuses to run. The body below is
+# kept only as a historical record of the registration shape.
+echo "error: register-memswap-models.sh is retired -- the memswap pair is gone (both cards run independent muse replicas). Refusing to register a dead engine." >&2
+exit 1
+
 LITELLM_PORT="${LITELLM_PORT:-4000}"
 BASE="http://127.0.0.1:${LITELLM_PORT}"
 LIST_API="$BASE/v1/models"
